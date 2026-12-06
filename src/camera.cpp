@@ -5,87 +5,6 @@
 
 namespace mm {
 
-namespace {
-
-inline double dot3row(const double* row, const Vec3& v) {
-    return row[0] * v.x + row[1] * v.y + row[2] * v.z;
-}
-
-std::array<double, 9> mat3mul(const std::array<double, 9>& a, const std::array<double, 9>& b) noexcept {
-    std::array<double, 9> c{};
-    for (int r = 0; r < 3; ++r)
-        for (int col = 0; col < 3; ++col)
-            c[static_cast<std::size_t>(r * 3 + col)] =
-                a[static_cast<std::size_t>(r * 3)] * b[static_cast<std::size_t>(col)] +
-                a[static_cast<std::size_t>(r * 3 + 1)] * b[static_cast<std::size_t>(3 + col)] +
-                a[static_cast<std::size_t>(r * 3 + 2)] * b[static_cast<std::size_t>(6 + col)];
-    return c;
-}
-
-double rowLen(const std::array<double, 9>& m, int row) noexcept {
-    return std::sqrt(m[static_cast<std::size_t>(row * 3)] * m[static_cast<std::size_t>(row * 3)] +
-                     m[static_cast<std::size_t>(row * 3 + 1)] * m[static_cast<std::size_t>(row * 3 + 1)] +
-                     m[static_cast<std::size_t>(row * 3 + 2)] * m[static_cast<std::size_t>(row * 3 + 2)]);
-}
-
-// Gram-Schmidt: satir0 normalize, satir1 ortogonalize+normalize, satir2 =
-// satir0 x satir1 (her zaman proper, det=+1; olcek/shear/mirror birikmez).
-void orthonormalize(std::array<double, 9>& m) noexcept {
-    const double n0 = rowLen(m, 0);
-    if (n0 < 1e-12) return;
-    for (int i = 0; i < 3; ++i) m[static_cast<std::size_t>(i)] /= n0;
-    const double d01 = m[0] * m[3] + m[1] * m[4] + m[2] * m[5];
-    for (int i = 0; i < 3; ++i) m[static_cast<std::size_t>(3 + i)] -= d01 * m[static_cast<std::size_t>(i)];
-    const double n1 = rowLen(m, 1);
-    if (n1 < 1e-12) return;
-    for (int i = 0; i < 3; ++i) m[static_cast<std::size_t>(3 + i)] /= n1;
-    m[6] = m[1] * m[5] - m[2] * m[4];
-    m[7] = m[2] * m[3] - m[0] * m[5];
-    m[8] = m[0] * m[4] - m[1] * m[3];
-}
-
-// ISO (izometrik) gorunum acisi — TEK KAYNAK. Ekran-yukari vektoru +Z
-// agirlikli oldugu icin XY duzlemi yere PARALEL (yatay) gelir; izleyici
-// UST-SOL-ON koseden bakar (ust + sol + on yuzler gorunur, Z yukari) —
-// standart Tekla/AutoCAD 3B model gorunumu. Kullanici sarti: "üst sola 45
-// dereceyle bakmali" (yaw=45°, pitch=+35.26°).
-// Camera::reset() (varsayilan 3B gorunum) ve setView(Isometric) (3B gecis /
-// "3D view") AYNI acidan beslenir. Eski deger (yaw=135°, pitch=-35.26°)
-// izleyiciyi ALT-SOL-ARKA koseye koyuyordu -> modelin ALT yuzleri
-// gorunuyordu (kullanici: "default view yanlis, ust sola 45 derece").
-constexpr double kIsoYaw = 0.25 * 3.14159265358979323846;
-constexpr double kIsoPitch = 0.6154797086703868;
-constexpr double kIsoRoll = 3.14159265358979323846 / 3.0 * 2.0;
-
-} // namespace
-
-// world->camera rotasyonu: R = R_roll * R_pitch * R_yaw (eski euler kamerasi
-// ile ayni carpim sirasi — piksel birebir uyum).
-std::array<double, 9> Camera::buildRotation(double yaw, double pitch, double roll) noexcept {
-    const double cy = std::cos(yaw), sy = std::sin(yaw);
-    const double cp = std::cos(pitch), sp = std::sin(pitch);
-    const double cr = std::cos(roll), sr = std::sin(roll);
-    return {
-        cr * cy - sr * sp * sy, -sr * cp, cr * sy + sr * sp * cy,
-        sr * cy + cr * sp * sy,  cr * cp, sr * sy - cr * sp * cy,
-        -cp * sy,                sp,      cp * cy
-    };
-}
-
-// R_ -> euler (yalnizca durum gosterimi/test; hareket yolunda KULLANILMAZ).
-// R_[7] = R[2][1] = sp; R_[6] = -cp*sy; R_[8] = cp*cy; R_[1] = -sr*cp; R_[4] = cr*cp.
-void Camera::decompose(double& yaw, double& pitch, double& roll) const noexcept {
-    pitch = std::asin(std::clamp(R_[7], -1.0, 1.0));
-    const double cp = std::cos(pitch);
-    if (cp > 1e-8) {
-        yaw = std::atan2(-R_[6], R_[8]);
-        roll = std::atan2(-R_[1], R_[4]);
-    } else {
-        yaw = std::atan2(R_[3], R_[0]);
-        roll = 0.0;
-    }
-}
-
 Vec2 Camera::project2D(Vec3 point, int viewportWidth, int viewportHeight) const noexcept {
     constexpr double pixelsPerUnit2D = 60.0;
     const double scale = pixelsPerUnit2D * zoom_;
@@ -101,14 +20,9 @@ Vec3 Camera::unproject2D(Vec2 screenPoint, int viewportWidth, int viewportHeight
             0.0};
 }
 
-Vec3 Camera::viewTransform(Vec3 point) const noexcept {
-    return {dot3row(&R_[0], point),
-            dot3row(&R_[3], point),
-            dot3row(&R_[6], point)};
-}
-
 Vec2 Camera::project(Vec3 point, int viewportWidth, int viewportHeight) const noexcept {
     const Vec3 rotated = viewTransform(point - center3D_);
+
     const double scale = pixelsPerUnit_ * zoom_;
     return {
         viewportWidth * 0.5 + rotated.x * scale,
@@ -116,28 +30,62 @@ Vec2 Camera::project(Vec3 point, int viewportWidth, int viewportHeight) const no
     };
 }
 
+void Camera::ensureViewCache() const noexcept {
+    if (!viewCacheDirty_) return;
+    cy_ = std::cos(yaw_); sy_ = std::sin(yaw_);
+    cp_ = std::cos(pitch_); sp_ = std::sin(pitch_);
+    cr_ = std::cos(roll_); sr_ = std::sin(roll_);
+    viewCacheDirty_ = false;
+}
+
+Vec3 Camera::viewTransform(Vec3 point) const noexcept {
+    if (useIso_) {
+        return {isoM00_ * point.x + isoM01_ * point.y + isoM02_ * point.z,
+                isoM10_ * point.x + isoM11_ * point.y + isoM12_ * point.z,
+                isoM20_ * point.x + isoM21_ * point.y + isoM22_ * point.z};
+    }
+    ensureViewCache();
+    const Vec3 yawed{point.x * cy_ + point.z * sy_, point.y, -point.x * sy_ + point.z * cy_};
+    const Vec3 pitched{yawed.x, yawed.y * cp_ - yawed.z * sp_, yawed.y * sp_ + yawed.z * cp_};
+    return {pitched.x * cr_ - pitched.y * sr_,
+            pitched.x * sr_ + pitched.y * cr_, pitched.z};
+}
+
 std::optional<Vec3> Camera::unprojectToPlane(Vec2 screenPoint, int viewportWidth, int viewportHeight,
-                                             double planeZ) const noexcept {
+                                              double planeZ) const noexcept {
     return unprojectToPlane(screenPoint, viewportWidth, viewportHeight,
                             WorkPlane{{0.0, 0.0, planeZ}, {1.0, 0.0, 0.0},
                                       {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}});
 }
 
 std::optional<Vec3> Camera::unprojectToPlane(Vec2 screenPoint, int viewportWidth, int viewportHeight,
-                                             const WorkPlane& plane) const noexcept {
+                                              const WorkPlane& plane) const noexcept {
     if (viewportWidth <= 0 || viewportHeight <= 0 || zoom_ <= 0.0) return std::nullopt;
 
     const double scale = pixelsPerUnit_ * zoom_;
     const double cameraX = (screenPoint.x - viewportWidth * 0.5) / scale;
     const double cameraY = (viewportHeight * 0.5 - screenPoint.y) / scale;
 
-    // Kamera->dunya: R^T (R'nin satirlari = dunyada kamera eksenleri).
-    // Ileri bakis yonu = -satir2 (kamera -Z ileri); isin: origin + t*dir.
-    const Vec3 origin = center3D_ + Vec3{
-        R_[0] * cameraX + R_[3] * cameraY - R_[6],
-        R_[1] * cameraX + R_[4] * cameraY - R_[7],
-        R_[2] * cameraX + R_[5] * cameraY - R_[8]};
-    const Vec3 direction{-R_[6], -R_[7], -R_[8]};
+    auto inverseRotate = [&](const Vec3& point) -> Vec3 {
+        if (useIso_) {
+            const double px = point.x, py = point.y, pz = point.z;
+            return {isoM00_ * px + isoM10_ * py + isoM20_ * pz,
+                    isoM01_ * px + isoM11_ * py + isoM21_ * pz,
+                    isoM02_ * px + isoM12_ * py + isoM22_ * pz};
+        }
+        ensureViewCache();
+        // viewTransform = Roll * Pitch * Yaw; tersi ters sirayla uygulanir:
+        // once roll, sonra pitch, en son yaw geri alinir.
+        const Vec3 unrolled{point.x * cr_ + point.y * sr_,
+                            -point.x * sr_ + point.y * cr_, point.z};
+        const Vec3 unpitched{unrolled.x, unrolled.y * cp_ + unrolled.z * sp_,
+                             -unrolled.y * sp_ + unrolled.z * cp_};
+        return Vec3{unpitched.x * cy_ - unpitched.z * sy_, unpitched.y,
+                    unpitched.x * sy_ + unpitched.z * cy_};
+    };
+
+    const Vec3 origin = center3D_ + inverseRotate({cameraX, cameraY, -1.0});
+    const Vec3 direction = inverseRotate({0.0, 0.0, 1.0});
     const auto dot = [](const Vec3& a, const Vec3& b) {
         return a.x * b.x + a.y * b.y + a.z * b.z;
     };
@@ -148,74 +96,15 @@ std::optional<Vec3> Camera::unprojectToPlane(Vec2 screenPoint, int viewportWidth
 }
 
 void Camera::rotate(double yawDelta, double pitchDelta) noexcept {
-    // Dondurme merkezi secildiyse (R) pivot etrafinda doner; yoksa pivot =
-    // merkez3D olur ve davranis eskisiyle birebir aynidir.
-    if (orbitPivot_) { rotateAbout(*orbitPivot_, yawDelta, pitchDelta); return; }
-    // TURNTABLE ORBIT: yaw dunya Z (dusey) ekseni etrafinda (sagdan carpma),
-    // pitch kamera X (yatay) ekseni etrafinda (soldan carpma). Dunya-yukari
-    // Z korunur, roll birikmez (kamera X ekseni daima yatay kalir).
-    // Pitch (yukselis) ±89° ile sinirli — devrilme/flip yok.
-    pitchDelta = clampPitchDelta(pitchDelta);
-    const double cp = std::cos(pitchDelta), sp = std::sin(pitchDelta);
-    const double cy = std::cos(yawDelta), sy = std::sin(yawDelta);
-    const std::array<double, 9> rx{1.0, 0.0, 0.0,
-                                   0.0, cp, -sp,
-                                   0.0, sp, cp};
-    const std::array<double, 9> rz{cy, -sy, 0.0,
-                                   sy,  cy, 0.0,
-                                   0.0, 0.0, 1.0};
-    R_ = mat3mul(rx, mat3mul(R_, rz));
-}
-
-void Camera::rotateAbout(const Vec3& pivot, double yawDelta, double pitchDelta) noexcept {
-    // rotate() ile AYNI aci semantigi (pitch kamera X'i, yaw dunya Z'si —
-    // turntable orbit):
-    //   R_yeni = rx * R_eski * rz   ve   R_yeni = R_eski * W
-    // Pivot EKRANDA sabit kalsin diye (projeksiyon ortografik: ekran ~
-    // R*(nokta - merkez)):
-    //   R_yeni*(pivot - merkez_yeni) = R_eski*(pivot - merkez_eski)
-    //   => merkez_yeni = pivot + W^T*(merkez_eski - pivot)
-    // W = R_eski^T * R_yeni oldugu icin W^T = R_yeni^T * R_eski.
-    //
-    // ONEMLI (olculmus tuzak): W'yi dogrudan w = R_eski^T*rx*R_eski*rz olarak
-    // KURMAK sayisal olarak kararsizdir — R^T*R carpimi her adimda
-    // ortonormallik hatasini ~3 KATINA buyutur (adim 2: 5.5e-17, adim 7:
-    // 9.9e-15, adim 15: 1.1e-10). 60 adimda R_ tamamen bozulur ve pivot
-    // 2.8e4 px savrulur. Bu yuzden yon guncellemesi rotate() ile AYNI
-    // (kararli) formul, merkez guncellemesi ise iki TEMIZ matrisin
-    // (R_yeni^T * R_eski) uygulanmasi ile yapilir.
-    pitchDelta = clampPitchDelta(pitchDelta);
-    const double cp = std::cos(pitchDelta), sp = std::sin(pitchDelta);
-    const double cy = std::cos(yawDelta), sy = std::sin(yawDelta);
-    const std::array<double, 9> rx{1.0, 0.0, 0.0,
-                                   0.0, cp, -sp,
-                                   0.0, sp, cp};
-    const std::array<double, 9> rz{cy, -sy, 0.0,
-                                   sy,  cy, 0.0,
-                                   0.0, 0.0, 1.0};
-    const std::array<double, 9> previous = R_;
-    R_ = mat3mul(rx, mat3mul(R_, rz));
-    const Vec3 offset{center3D_.x - pivot.x, center3D_.y - pivot.y, center3D_.z - pivot.z};
-    // R_eski * offset, ardindan R_yeni^T * (...): iki temiz rotasyon.
-    const Vec3 inPrevious{previous[0] * offset.x + previous[1] * offset.y + previous[2] * offset.z,
-                          previous[3] * offset.x + previous[4] * offset.y + previous[5] * offset.z,
-                          previous[6] * offset.x + previous[7] * offset.y + previous[8] * offset.z};
-    const Vec3 worldOffset{R_[0] * inPrevious.x + R_[3] * inPrevious.y + R_[6] * inPrevious.z,
-                           R_[1] * inPrevious.x + R_[4] * inPrevious.y + R_[7] * inPrevious.z,
-                           R_[2] * inPrevious.x + R_[5] * inPrevious.y + R_[8] * inPrevious.z};
-    center3D_ = Vec3{pivot.x + worldOffset.x, pivot.y + worldOffset.y,
-                     pivot.z + worldOffset.z};
-}
-
-double Camera::clampPitchDelta(double pitchDelta) const noexcept {
-    // Yukselis = bakis yonunun XY duzlemine acisi = asin(R_[8]). Turntable'da
-    // yaw-Z bu bileseni korur; pitch-X ise up vektorunun yukari bakmasi
-    // sayesinde (row1.z = cos(yukselis) >= 0) yukselisi TAM pitchDelta kadar
-    // degistirir: sin(e + d) = cos(d)sin(e) + sin(d)cos(e). Bu yuzden artis
-    // dogrudan kisitlanabilir; sinir ±89° devrilmeyi onler.
-    const double elevation = std::asin(std::clamp(R_[8], -1.0, 1.0));
-    return std::clamp(pitchDelta, -kMaxOrbitPitch - elevation,
-                      kMaxOrbitPitch - elevation);
+    if (useIso_) {
+        useIso_ = false;
+        yaw_ = -0.55;
+        pitch_ = 0.45;
+        roll_ = 0.0;
+    }
+    yaw_ += yawDelta;
+    pitch_ = std::clamp(pitch_ + pitchDelta, -1.5, 1.5);
+    invalidateViewCache();
 }
 
 void Camera::setOrbitCenter(const Vec3& worldPoint) noexcept {
@@ -244,12 +133,23 @@ void Camera::zoom3DAt(Vec2 screenPoint, double factor, int viewportWidth, int vi
     const double newScale = pixelsPerUnit_ * zoom_;
     const double newX = (screenPoint.x - viewportWidth * 0.5) / newScale;
     const double newY = (viewportHeight * 0.5 - screenPoint.y) / newScale;
-    // Gorunum-uzayi delta -> dunya: R^T * delta (dz = 0).
-    const double dx = oldX - newX, dy = oldY - newY;
-    center3D_ = center3D_ + Vec3{
-        R_[0] * dx + R_[3] * dy,
-        R_[1] * dx + R_[4] * dy,
-        R_[2] * dx + R_[5] * dy};
+    const Vec3 cameraDelta{oldX - newX, oldY - newY, 0.0};
+    if (useIso_) {
+        const double dx = cameraDelta.x, dy = cameraDelta.y;
+        center3D_ = center3D_ + Vec3{isoM00_ * dx + isoM10_ * dy,
+                                     isoM01_ * dx + isoM11_ * dy,
+                                     isoM02_ * dx + isoM12_ * dy};
+        return;
+    }
+    const double cy = std::cos(yaw_), sy = std::sin(yaw_);
+    const double cp = std::cos(pitch_), sp = std::sin(pitch_);
+    const double cr = std::cos(roll_), sr = std::sin(roll_);
+    const Vec3 unrolled{cameraDelta.x * cr + cameraDelta.y * sr,
+                        -cameraDelta.x * sr + cameraDelta.y * cr, 0.0};
+    const Vec3 yawed{unrolled.x, unrolled.y * cp + unrolled.z * sp,
+                     -unrolled.y * sp + unrolled.z * cp};
+    center3D_ = center3D_ + Vec3{yawed.x * cy - yawed.z * sy, yawed.y,
+                                 yawed.x * sy + yawed.z * cy};
 }
 
 void Camera::pan2DByPixels(double deltaX, double deltaY) noexcept {
@@ -263,13 +163,24 @@ void Camera::pan2DByPixels(double deltaX, double deltaY) noexcept {
 void Camera::pan3DByPixels(double deltaX, double deltaY) noexcept {
     const double scale = pixelsPerUnit_ * zoom_;
     if (scale <= 0.0) return;
-    // Ekran x saga, y asagi artar. Icerik fareyle ayni yone kayar -> merkez
-    // ters yone tasinir. Gorunum-uzayi delta -> dunya: R^T * delta.
-    const double dx = -deltaX / scale, dy = deltaY / scale;
-    center3D_ = center3D_ + Vec3{
-        R_[0] * dx + R_[3] * dy,
-        R_[1] * dx + R_[4] * dy,
-        R_[2] * dx + R_[5] * dy};
+    // Ekran x saga, y ASAGI artar. Icerik fareyle ayni yone kayar -> merkez
+    // ters yone tasinir (isaretler pan2DByPixels ile ayni). Gorunum-uzayi
+    // eksenleri zoom3DAt ile ayni ters-dondurme kalibiyla dunyaya cevrilir.
+    const Vec3 cameraDelta{-deltaX / scale, deltaY / scale, 0.0};
+    if (useIso_) {
+        const double dx = cameraDelta.x, dy = cameraDelta.y;
+        center3D_ = center3D_ + Vec3{isoM00_ * dx + isoM10_ * dy,
+                                     isoM01_ * dx + isoM11_ * dy,
+                                     isoM02_ * dx + isoM12_ * dy};
+        return;
+    }
+    ensureViewCache();
+    const Vec3 unrolled{cameraDelta.x * cr_ + cameraDelta.y * sr_,
+                        -cameraDelta.x * sr_ + cameraDelta.y * cr_, 0.0};
+    const Vec3 yawed{unrolled.x, unrolled.y * cp_ + unrolled.z * sp_,
+                     -unrolled.y * sp_ + unrolled.z * cp_};
+    center3D_ = center3D_ + Vec3{yawed.x * cy_ - yawed.z * sy_, yawed.y,
+                                 yawed.x * sy_ + yawed.z * cy_};
 }
 
 bool Camera::fit2D(Vec3 minimum, Vec3 maximum, int viewportWidth, int viewportHeight,
@@ -324,134 +235,48 @@ bool Camera::fit3D(Vec3 minimum, Vec3 maximum, int viewportWidth, int viewportHe
     return true;
 }
 
-// GRID GORUNUS DUZLEMI KILIDI: R_'nin 3. SATIRI dunya bakis yonudur
-// (R_ row-major: satir2 = [6],[7],[8]; v_cam.z = satir2 . v_world). Yani
-// viewTransform(e_x).z = R_[6], viewTransform(e_y).z = R_[7],
-// viewTransform(e_z).z = R_[8]. (SATIR ile SUTUN karistirilirsa ISO/on
-// gorunuste kilid sifir veya yanlis vektor olur — test bunu yakalar.)
-void Camera::lockGridViewDirection() noexcept {
-    gridViewDirection_ = Vec3{R_[6], R_[7], R_[8]};
-}
-
 void Camera::reset() noexcept {
-    // VARSAYILAN 3B GORUNUM = ISO (Z yukari, XY yere paralel) — kullanici
-    // sarti "ust sola 45 dereceyle bakmali; 3D view da ayni olsun".
-    R_ = buildRotation(kIsoYaw, kIsoPitch, kIsoRoll);
+    yaw_ = -0.55;
+    pitch_ = 0.45;
+    roll_ = 0.0;
+    useIso_ = false;
     zoom_ = 1.0;
     center2D_ = {};
     center3D_ = {};
-    // Yeni gorunus yonu: eski donus merkezi anlamsiz kalir (bayat pivot
-    // goruntuyu savurur) — temizle.
-    orbitPivot_.reset();
-    // Grid gorunus duzlemi kilidi: ISO bakis yonu (Z baskin) -> plan gridi.
-    lockGridViewDirection();
+    invalidateViewCache();
 }
 
 void Camera::setView(StandardView view) noexcept {
-    // Matris TEK KAYNAKTAN gelir (standardViewRotation) — ViewCube de ayni
-    // fonksiyonu cagirir, boylece kup ile Ctrl+1..7 birebir ayni yone gider.
-    R_ = standardViewRotation(view);
-    // Standart gorunus = yeni bakis yonu; onceki donus merkezi birakilir.
-    orbitPivot_.reset();
-    // Grid gorunus duzlemi kilidi: standart gorunus DISKRET bir gorunus
-    // degisimidir -> kilidi yeniler (Ust -> XY, On -> XZ, Sag -> YZ).
-    lockGridViewDirection();
-}
-
-std::array<double, 9> Camera::standardViewRotation(StandardView view) noexcept {
     constexpr double halfPi = 1.57079632679489661923;
     constexpr double pi = 3.14159265358979323846;
     switch (view) {
     case StandardView::Isometric:
-        // TEK TEMSIL: izometrik rotasyon matrisiyle kurulur. UST-SOL-ON kose
-        // (row2 = -0.577, +0.577, +0.577): ust + sol + on yuzler gorunur, Z
-        // yukari. Euler ayrismasi YOK; aci TEK KAYNAK
-        // (kIsoYaw/kIsoPitch/kIsoRoll) — reset() ile ayni.
-        return buildRotation(kIsoYaw, kIsoPitch, kIsoRoll);
-    case StandardView::Top: return buildRotation(0.0, 0.0, 0.0);
-    case StandardView::Bottom: return buildRotation(pi, 0.0, 0.0);
-    case StandardView::Front: return buildRotation(0.0, halfPi, 0.0);
-    case StandardView::Back: return buildRotation(0.0, -halfPi, 0.0);
-    case StandardView::Left: return buildRotation(halfPi, 0.0, 0.0);
-    case StandardView::Right: return buildRotation(-halfPi, 0.0, 0.0);
+        useIso_ = true;
+        isoM00_ =  0.7071067811865476; isoM01_ = -0.7071067811865476; isoM02_ =  0.0;
+        isoM10_ = -0.4082482904638630; isoM11_ = -0.4082482904638630; isoM12_ =  0.8164965809277260;
+        isoM20_ =  0.5773502691896257; isoM21_ =  0.5773502691896257; isoM22_ =  0.5773502691896257;
+        yaw_ = 0.0; pitch_ = 0.0; roll_ = 0.0;
+        break;
+    // Dunya Z yukari (izometrik matrisle ayni). AutoCAD kurali:
+    //   On   : -Y'den bakar, X saga, Z yukari
+    //   Arka : +Y'den bakar, X sola, Z yukari
+    //   Sol  : -X'ten bakar, -Y saga, Z yukari
+    //   Sag  : +X'ten bakar, +Y saga, Z yukari
+    //   Ust  : +Z'den bakar, X saga, Y yukari
+    //   Alt  : -Z'den bakar, Y yukari
+    case StandardView::Top: yaw_ = 0.0; pitch_ = 0.0; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Bottom: yaw_ = pi; pitch_ = 0.0; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Front: yaw_ = 0.0; pitch_ = -halfPi; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Back: yaw_ = pi; pitch_ = halfPi; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Left: yaw_ = halfPi; pitch_ = 0.0; roll_ = halfPi; useIso_ = false; break;
+    case StandardView::Right: yaw_ = -halfPi; pitch_ = 0.0; roll_ = -halfPi; useIso_ = false; break;
     }
-    return buildRotation(0.0, 0.0, 0.0);
+    invalidateViewCache();
 }
 
-std::array<double, 9> Camera::turntableRotation(double yaw, double pitch) noexcept {
-    // roll = 0: 6 standart gorunusun tamami ve ViewCube'un kenar/kose yonleri
-    // bu ailede. (Front/Back'te cp=0 olur; matris yine gecerli ve tamdir.)
-    return buildRotation(yaw, pitch, 0.0);
-}
-
-void Camera::setRotationMatrix(const std::array<double, 9>& rotation) noexcept {
-    // Yalniz animasyon ara kareleri icin: pivot ve grid kilidi dokunulmaz.
-    std::array<double, 9> r = rotation;
-    orthonormalize(r);
-    R_ = r;
-}
-
-void Camera::setViewBasis(const Vec3& right, const Vec3& up, const Vec3& center) noexcept {
-    // R satirlari = dunyada kamera eksenleri: satir0 = ekran saga, satir1 =
-    // ekran yukari, satir2 = izleyiciye dogru (right x up). orthonormalize
-    // satir2'yi capraz carpimdan kurar -> her zaman proper (det=+1).
-    std::array<double, 9> r{right.x, right.y, right.z, up.x, up.y, up.z, 0.0, 0.0, 0.0};
-    const double rl = rowLen(r, 0);
-    if (!(rl > 1e-12)) return;
-    const double cosAngle = (r[0] * r[3] + r[1] * r[4] + r[2] * r[5]) / (rl * std::max(rowLen(r, 1), 1e-300));
-    if (!(rowLen(r, 1) > 1e-12) || std::abs(cosAngle) > 1.0 - 1e-9) return; // paralel / sifir
-    orthonormalize(r);
-    R_ = r;
-    center3D_ = center;
-    // Yeni taban (iki noktali gorunus): yon sabit -> pivot anlamsiz, temizle.
-    orbitPivot_.reset();
-    // Grid gorunus duzlemi kilidi: iki noktali gorunusun tabani yonu
-    // tanimlar -> kilit burada kurulur ve bir daha degismez.
-    lockGridViewDirection();
-}
-
-double Camera::yaw() const noexcept {
-    double y{}, p{}, r{};
-    decompose(y, p, r);
-    return y;
-}
-
-double Camera::pitch() const noexcept {
-    double y{}, p{}, r{};
-    decompose(y, p, r);
-    return p;
-}
-
-double Camera::roll() const noexcept {
-    double y{}, p{}, r{};
-    decompose(y, p, r);
-    return r;
-}
-
+double Camera::yaw() const noexcept { return yaw_; }
+double Camera::pitch() const noexcept { return pitch_; }
 double Camera::zoom() const noexcept { return zoom_; }
 double Camera::pixelsPerUnit() const noexcept { return pixelsPerUnit_; }
-
-// --- 3Dconnexion Navlib koprusu ---------------------------------------------
-// cameraToWorld = R^T (m[row*4+col]; m[0..2]=R satir0, m[4..6]=satir1,
-// m[8..10]=satir2), translasyon = center3D_ (navlib kamera pozisyonu).
-std::array<double, 16> Camera::cameraToWorldMatrix4() const noexcept {
-    std::array<double, 16> m{};
-    m[0] = R_[0]; m[1] = R_[3]; m[2] = R_[6];  m[3] = 0.0;
-    m[4] = R_[1]; m[5] = R_[4]; m[6] = R_[7];  m[7] = 0.0;
-    m[8] = R_[2]; m[9] = R_[5]; m[10] = R_[8]; m[11] = 0.0;
-    m[12] = center3D_.x; m[13] = center3D_.y; m[14] = center3D_.z; m[15] = 1.0;
-    return m;
-}
-
-void Camera::applyCameraToWorldMatrix4(const std::array<double, 16>& matrix) noexcept {
-    // cameraToWorld'nun rotasyonu R^T -> R = transpoze (R[i*3+j] = m[j*4+i]).
-    std::array<double, 9> r{
-        matrix[0], matrix[4], matrix[8],
-        matrix[1], matrix[5], matrix[9],
-        matrix[2], matrix[6], matrix[10]};
-    orthonormalize(r);
-    R_ = r;
-    center3D_ = Vec3{matrix[12], matrix[13], matrix[14]};
-}
 
 } // namespace mm
