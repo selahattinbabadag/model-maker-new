@@ -248,6 +248,14 @@ std::optional<double> WireframeModel::analyticRadius() const noexcept { return a
 const EntityProperties& WireframeModel::properties() const noexcept { return properties_; }
 void WireframeModel::setProperties(EntityProperties properties) { properties_ = std::move(properties); }
 
+void WireframeModel::setAnalyticCircle(const Vec3& center, double radius) noexcept {
+    analyticCenter_ = center;
+    analyticRadius_ = radius;
+}
+void WireframeModel::setInsertionPoint(std::optional<Vec3> point) noexcept { insertionPoint_ = point; }
+const std::optional<BeamLoad>& WireframeModel::beamLoad() const noexcept { return beamLoad_; }
+void WireframeModel::setBeamLoad(std::optional<BeamLoad> load) noexcept { beamLoad_ = load; }
+
 void WireframeModel::translate(const Vec3& offset) noexcept {
     for (auto& vertex : vertices_) vertex = vertex + offset;
     if (insertionPoint_) *insertionPoint_ = *insertionPoint_ + offset;
@@ -278,7 +286,10 @@ void WireframeModel::rotateAroundAxis(const Vec3& center, const Vec3& axis, doub
     const auto rotatePoint = [&](Vec3 point) {
         const Vec3 p = point - center;
         const double dotVal = p.x * n.x + p.y * n.y + p.z * n.z;
-        const Vec3 cross = {p.y * n.z - p.z * n.y, p.z * n.x - p.x * n.z, p.x * n.y - p.y * n.x};
+        // Rodrigues: v' = v cos + (n x v) sin + n (n.v)(1 - cos). Sag el kurali:
+        // pozitif aci eksen ucundan bakildiginda saat yonunun tersine dondurur
+        // (rotateAroundZ ile ayni yon).
+        const Vec3 cross = {n.y * p.z - n.z * p.y, n.z * p.x - n.x * p.z, n.x * p.y - n.y * p.x};
         point.x = center.x + p.x * cosine + cross.x * sine + n.x * dotVal * (1.0 - cosine);
         point.y = center.y + p.y * cosine + cross.y * sine + n.y * dotVal * (1.0 - cosine);
         point.z = center.z + p.z * cosine + cross.z * sine + n.z * dotVal * (1.0 - cosine);

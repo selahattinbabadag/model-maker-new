@@ -1,4 +1,5 @@
 #include "model_maker/qt_main_window.hpp"
+#include "model_maker/debug_log.hpp"
 #include "model_maker/drafting.hpp"
 
 #include <QApplication>
@@ -325,7 +326,7 @@ void QtMainWindow::createMenus() {
     viewMenu->addAction("Düzlemi &Sıfırla (Dünya)", this, [this]() { app_.resetWorkPlane(); })->setIcon(makeToolIcon(ToolGlyph::Reset));
     viewMenu->addSeparator();
     viewMenu->addAction("&Benchmark (GDI vs GL)", this, [this]() {
-        FILE* diag = fopen("model-maker-render.log", "a");
+        FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
         if (diag) { fprintf(diag, "MENU-BENCH-CLICKED\n"); fclose(diag); }
         app_.runRenderBenchmark();
     });

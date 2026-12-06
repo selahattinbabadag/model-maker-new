@@ -1,6 +1,10 @@
 #include "model_maker/document.hpp"
 
+#include <cmath>
 #include <fstream>
+#include <iomanip>
+#include <istream>
+#include <ostream>
 #include <algorithm>
 #include <iterator>
 #include <cctype>
@@ -155,13 +159,18 @@ std::size_t Document::setModelLayer(const std::vector<std::size_t>& indices, con
     ++revision_;
     if (!layers_.contains(layer)) return 0;
     std::size_t changed{};
+    std::vector<std::size_t> changedIndices;
+    std::vector<EntityProperties> beforeProperties;
     for (const auto index : uniqueIndices(indices)) {
         if (!modelIsEditable(index)) continue;
+        changedIndices.push_back(index);
+        beforeProperties.push_back(models_[index].properties());
         auto properties = models_[index].properties();
         properties.layer = layer;
         models_[index].setProperties(std::move(properties));
         ++changed;
     }
+    recordPropertyChanges(changedIndices, std::move(beforeProperties));
     if (effectiveCache_.size() != models_.size()) effectiveCacheDirty_ = true;
     else {
         for (const auto index : uniqueIndices(indices)) {
@@ -175,8 +184,12 @@ std::size_t Document::setModelColor(const std::vector<std::size_t>& indices,
                                     std::optional<std::uint32_t> color) {
     ++revision_;
     std::size_t changed{};
+    std::vector<std::size_t> changedIndices;
+    std::vector<EntityProperties> beforeProperties;
     for (const auto index : uniqueIndices(indices)) {
         if (!modelIsEditable(index)) continue;
+        changedIndices.push_back(index);
+        beforeProperties.push_back(models_[index].properties());
         auto properties = models_[index].properties();
         properties.trueColor = color;
         properties.colorIndex = 256;
@@ -184,6 +197,7 @@ std::size_t Document::setModelColor(const std::vector<std::size_t>& indices,
         models_[index].setProperties(std::move(properties));
         ++changed;
     }
+    recordPropertyChanges(changedIndices, std::move(beforeProperties));
     if (effectiveCache_.size() != models_.size()) effectiveCacheDirty_ = true;
     else {
         for (const auto index : uniqueIndices(indices)) {
@@ -197,13 +211,18 @@ std::size_t Document::setModelProfile(const std::vector<std::size_t>& indices,
                                       const std::string& profileName) {
     ++revision_;
     std::size_t changed{};
+    std::vector<std::size_t> changedIndices;
+    std::vector<EntityProperties> beforeProperties;
     for (const auto index : uniqueIndices(indices)) {
         if (!modelIsEditable(index)) continue;
+        changedIndices.push_back(index);
+        beforeProperties.push_back(models_[index].properties());
         auto properties = models_[index].properties();
         properties.profileName = profileName;
         models_[index].setProperties(properties);
         ++changed;
     }
+    recordPropertyChanges(changedIndices, std::move(beforeProperties));
     if (effectiveCache_.size() != models_.size()) effectiveCacheDirty_ = true;
     else {
         for (const auto index : uniqueIndices(indices)) {
@@ -218,14 +237,19 @@ std::size_t Document::setModelLineType(const std::vector<std::size_t>& indices,
     ++revision_;
     if (lineType.empty()) return 0;
     std::size_t changed{};
+    std::vector<std::size_t> changedIndices;
+    std::vector<EntityProperties> beforeProperties;
     for (const auto index : uniqueIndices(indices)) {
         if (!modelIsEditable(index)) continue;
+        changedIndices.push_back(index);
+        beforeProperties.push_back(models_[index].properties());
         auto properties = models_[index].properties();
         properties.lineType = lineType;
         if (lineType != "BYLAYER") properties.effectiveLineType = lineType;
         models_[index].setProperties(std::move(properties));
         ++changed;
     }
+    recordPropertyChanges(changedIndices, std::move(beforeProperties));
     if (effectiveCache_.size() != models_.size()) effectiveCacheDirty_ = true;
     else {
         for (const auto index : uniqueIndices(indices)) {
@@ -314,6 +338,12 @@ void Document::clear() noexcept {
     ++revision_;
     models_.clear();
     layers_.clear();
+    {
+        // Yeni belge de varsayilan "0" katmanina sahip olmali (kurucuyla ayni).
+        auto layer = defaultLayerProperties();
+        layers_.emplace(layer.layer, std::move(layer));
+    }
+    beamLoadsView_.clear();
     undoStack_.clear();
     redoStack_.clear();
     modelBounds_.clear();
@@ -331,7 +361,13 @@ void Document::clear() noexcept {
 }
 
 static std::string jointKey(const Vec3& pt) {
-    auto s = [](double v) { return std::to_string(v); };
+    // 1e-6'ya yuvarlanir ve -0 sifira cevrilir: kayan nokta gurultusu
+    // (0.1+0.2) veya -0.000000 ayni dugumu farkli anahtara dusurmez.
+    auto s = [](double v) {
+        double rounded = std::round(v * 1e6) / 1e6;
+        if (rounded == 0.0) rounded = 0.0;
+        return std::to_string(rounded);
+    };
     return s(pt.x) + "," + s(pt.y) + "," + s(pt.z);
 }
 
@@ -354,25 +390,45 @@ void Document::clearNodeConstraints() {
 }
 
 void Document::setBeamLoad(std::size_t modelIndex, BeamLoad load) {
-    beamLoads_[modelIndex] = load;
+    if (modelIndex >= models_.size()) return;
+    ++revision_;
+    models_[modelIndex].setBeamLoad(load);
 }
 
 std::optional<BeamLoad> Document::getBeamLoad(std::size_t modelIndex) const {
-    auto it = beamLoads_.find(modelIndex);
-    if (it != beamLoads_.end()) return it->second;
-    return std::nullopt;
+    if (modelIndex >= models_.size()) return std::nullopt;
+    return models_[modelIndex].beamLoad();
 }
 
-const std::unordered_map<std::size_t, BeamLoad>& Document::beamLoads() const noexcept {
-    return beamLoads_;
+const std::unordered_map<std::size_t, BeamLoad>& Document::beamLoads() const {
+    // Yukler modelde tutulur; silme/trim/undo indeksleri kaydirsa da yuk
+    // kendi kirisinde kalir. Bu harita yalnizca anlik indeks goruntusudur.
+    beamLoadsView_.clear();
+    for (std::size_t i = 0; i < models_.size(); ++i)
+        if (const auto& load = models_[i].beamLoad()) beamLoadsView_.emplace(i, *load);
+    return beamLoadsView_;
 }
 
 void Document::clearBeamLoads() {
-    beamLoads_.clear();
+    ++revision_;
+    for (auto& model : models_) model.setBeamLoad(std::nullopt);
+    beamLoadsView_.clear();
 }
 void Document::recordUndoOp(UndoOp op) {
     if (undoStack_.empty()) return; // kayıt açık değil (toplu yükleme vb.) — geri alınmaz
     undoStack_.back().ops.push_back(std::move(op));
+}
+
+void Document::recordPropertyChanges(const std::vector<std::size_t>& indices,
+                                     std::vector<EntityProperties> before) {
+    if (indices.empty()) return;
+    UndoOp op;
+    op.kind = UndoOp::Kind::Properties;
+    op.indices = indices;
+    op.beforeProperties = std::move(before);
+    op.afterProperties.reserve(indices.size());
+    for (const auto index : indices) op.afterProperties.push_back(models_[index].properties());
+    recordUndoOp(std::move(op));
 }
 
 void Document::recordLayerState() {
@@ -444,6 +500,12 @@ void Document::applyUndoOp(const UndoOp& op, bool forward) {
                                                  : Vec3{-op.displacement.x, -op.displacement.y,
                                                         -op.displacement.z});
         break;
+    case UndoOp::Kind::Properties: {
+        const auto& values = forward ? op.afterProperties : op.beforeProperties;
+        for (std::size_t k = 0; k < op.indices.size() && k < values.size(); ++k)
+            if (op.indices[k] < models_.size()) models_[op.indices[k]].setProperties(values[k]);
+        break;
+    }
     }
 }
 
@@ -497,6 +559,7 @@ const std::vector<WireframeModel>& Document::models() const noexcept { return mo
 void Document::setLayerProperties(EntityProperties properties) {
     if (properties.layer.empty()) return;
     layers_[properties.layer] = std::move(properties);
+    ++revision_;
     recordLayerState();
     effectiveCacheDirty_ = true;
 }
@@ -511,6 +574,7 @@ bool Document::createLayer(std::string name) {
     layer.trueColor = layer.effectiveColor = 0xFFFFFFu;
     layer.lineWeight = layer.effectiveLineWeight = 0;
     layers_.emplace(layer.layer, std::move(layer));
+    ++revision_;
     recordLayerState();
     effectiveCacheDirty_ = true;
     return true;
@@ -522,6 +586,7 @@ bool Document::deleteLayer(const std::string& name) {
             return model.properties().layer == name;
         })) return false;
     const bool erased = layers_.erase(name) == 1;
+    ++revision_;
     if (erased) recordLayerState();
     effectiveCacheDirty_ = true;
     return erased;
@@ -531,16 +596,24 @@ bool Document::renameLayer(const std::string& oldName, std::string newName) {
     if (oldName.empty() || oldName == "0" || newName.empty() || layers_.contains(newName)) return false;
     const auto found = layers_.find(oldName);
     if (found == layers_.end()) return false;
+    ++revision_;
     EntityProperties layer = found->second;
     layers_.erase(found);
     layer.layer = newName;
     layers_.emplace(newName, std::move(layer));
-    for (auto& model : models_) {
-        if (model.properties().layer != oldName) continue;
-        EntityProperties properties = model.properties();
+    std::vector<std::size_t> renamed;
+    std::vector<EntityProperties> before;
+    for (std::size_t i = 0; i < models_.size(); ++i) {
+        if (models_[i].properties().layer != oldName) continue;
+        renamed.push_back(i);
+        before.push_back(models_[i].properties());
+        EntityProperties properties = models_[i].properties();
         properties.layer = newName;
-        model.setProperties(std::move(properties));
+        models_[i].setProperties(std::move(properties));
     }
+    // Katman adi geri alininca modellerin katman alani da geri donmeli,
+    // yoksa modeller artik var olmayan bir katmana bagli kalir.
+    recordPropertyChanges(renamed, std::move(before));
     recordLayerState();
     effectiveCacheDirty_ = true;
     return true;
@@ -806,12 +879,46 @@ std::vector<std::size_t> Document::query2D(Vec3 minimum, Vec3 maximum) const {
     return result;
 }
 
+namespace {
+// MMW3: geometriyle birlikte ozellikler (katman, renk, cizgi tipi, profil...),
+// analitik daire merkezi/yaricapi, ekleme noktasi, kiris yuku ve katman
+// tablosu da yazilir. Metin alanlari std::quoted ile (bosluk/tirnak guvenli).
+void writeProperties(std::ostream& output, const EntityProperties& p) {
+    output << std::quoted(p.layer) << ' ' << std::quoted(p.profileName) << ' '
+           << std::quoted(p.lineType) << ' ' << p.colorIndex << ' '
+           << (p.trueColor ? 1 : 0) << ' ' << p.trueColor.value_or(0u) << ' '
+           << p.lineWeight << ' ' << p.thickness << ' ' << p.lineTypeScale << ' '
+           << p.transparency << ' ' << p.visible << ' ' << p.frozen << ' ' << p.locked << ' '
+           << p.plottable << ' ' << std::quoted(p.description) << ' ' << p.effectiveColor << ' '
+           << p.effectiveLineWeight << ' ' << std::quoted(p.effectiveLineType) << '\n';
+}
+
+EntityProperties readProperties(std::istream& input) {
+    EntityProperties p;
+    int hasTrueColor{};
+    std::uint32_t trueColor{};
+    if (!(input >> std::quoted(p.layer) >> std::quoted(p.profileName) >> std::quoted(p.lineType) >>
+          p.colorIndex >> hasTrueColor >> trueColor >> p.lineWeight >> p.thickness >>
+          p.lineTypeScale >> p.transparency >> p.visible >> p.frozen >> p.locked >> p.plottable >>
+          std::quoted(p.description) >> p.effectiveColor >> p.effectiveLineWeight >>
+          std::quoted(p.effectiveLineType)))
+        throw std::runtime_error("Invalid property data");
+    if (hasTrueColor) p.trueColor = trueColor;
+    return p;
+}
+}
+
 void Document::save(const std::filesystem::path& path) const {
     std::ofstream output(path);
     if (!output) throw std::runtime_error("Could not open file for writing");
 
     output.precision(17);
-    output << "MMW2\n" << models_.size() << '\n';
+    output << "MMW3\n" << layers_.size() << '\n';
+    for (const auto& [name, layer] : layers_) {
+        (void)name;
+        writeProperties(output, layer);
+    }
+    output << models_.size() << '\n';
     for (const auto& model : models_) {
         output << model.vertices().size() << ' ' << model.edges().size() << ' '
                << model.faces().size() << ' ' << model.isPointEntity() << ' '
@@ -823,6 +930,18 @@ void Document::save(const std::filesystem::path& path) const {
             for (const auto index : face) output << ' ' << index;
             output << '\n';
         }
+        const auto center = model.analyticCenter();
+        const auto radius = model.analyticRadius();
+        const bool circle = center && radius;
+        output << circle << ' ' << (circle ? center->x : 0.0) << ' ' << (circle ? center->y : 0.0)
+               << ' ' << (circle ? center->z : 0.0) << ' ' << (circle ? *radius : 0.0) << '\n';
+        const auto insertion = model.insertionPoint();
+        output << insertion.has_value() << ' ' << (insertion ? insertion->x : 0.0) << ' '
+               << (insertion ? insertion->y : 0.0) << ' ' << (insertion ? insertion->z : 0.0) << '\n';
+        const auto& load = model.beamLoad();
+        output << load.has_value() << ' ' << (load ? load->wY : 0.0) << ' '
+               << (load ? load->wZ : 0.0) << '\n';
+        writeProperties(output, model.properties());
     }
     if (!output) throw std::runtime_error("Could not write document");
 }
@@ -832,12 +951,24 @@ void Document::load(const std::filesystem::path& path) {
     if (!input) throw std::runtime_error("Could not open file for reading");
 
     std::string signature;
-    std::size_t modelCount{};
-    if (!(input >> signature >> modelCount) ||
-        (signature != "MMW1" && signature != "MMW2") || modelCount > 100000) {
+    if (!(input >> signature) ||
+        (signature != "MMW1" && signature != "MMW2" && signature != "MMW3"))
         throw std::runtime_error("Invalid Model Maker file");
+    const bool version3 = signature == "MMW3";
+    const bool version2 = signature == "MMW2" || version3;
+
+    std::unordered_map<std::string, EntityProperties> loadedLayers;
+    if (version3) {
+        std::size_t layerCount{};
+        if (!(input >> layerCount) || layerCount > 100000) throw std::runtime_error("Invalid layer data");
+        for (std::size_t i = 0; i < layerCount; ++i) {
+            auto layer = readProperties(input);
+            if (!layer.layer.empty()) loadedLayers[layer.layer] = std::move(layer);
+        }
     }
-    const bool version2 = signature == "MMW2";
+
+    std::size_t modelCount{};
+    if (!(input >> modelCount) || modelCount > 100000) throw std::runtime_error("Invalid Model Maker file");
 
     std::vector<WireframeModel> loaded;
     loaded.reserve(modelCount);
@@ -876,9 +1007,28 @@ void Document::load(const std::filesystem::path& path) {
         } else {
             loaded.emplace_back(std::move(vertices), std::move(edges), std::move(faces));
         }
+        if (version3) {
+            bool circle{}, insertion{}, hasLoad{};
+            Vec3 center{}, insertionPoint{};
+            double radius{};
+            BeamLoad load{};
+            if (!(input >> circle >> center.x >> center.y >> center.z >> radius) ||
+                !(input >> insertion >> insertionPoint.x >> insertionPoint.y >> insertionPoint.z) ||
+                !(input >> hasLoad >> load.wY >> load.wZ))
+                throw std::runtime_error("Invalid model metadata");
+            if (circle && radius > 0.0) loaded.back().setAnalyticCircle(center, radius);
+            if (insertion) loaded.back().setInsertionPoint(insertionPoint);
+            if (hasLoad) loaded.back().setBeamLoad(load);
+            loaded.back().setProperties(readProperties(input));
+        }
     }
+    // Basarili okumadan SONRA belge tamamen yenilenir: eski belgenin geri
+    // alma gecmisi, katmanlari, dugum kisitlari ve uzamsal indeksi tasinmaz
+    // (aksi halde Ctrl+Z eski islemleri yeni modellere uygulardi).
+    clear();
+    for (auto& [name, layer] : loadedLayers) layers_[name] = std::move(layer);
     models_ = std::move(loaded);
-    invalidateDerivedState();
+    rebuildDerivedState();
 }
 
 } // namespace mm

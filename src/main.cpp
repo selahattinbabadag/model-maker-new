@@ -7,8 +7,10 @@
 
 #include <cstdio>
 
+#include "model_maker/debug_log.hpp"
+
 static void milestone(const char* message) {
-    FILE* log = fopen("model-maker-startup.log", "a");
+    FILE* log = mm::openDebugLog("model-maker-startup.log", "a");
     if (log) { fprintf(log, "%s\n", message); fclose(log); }
 }
 

@@ -1,4 +1,5 @@
 #include "model_maker/application.hpp"
+#include "model_maker/debug_log.hpp"
 #include "model_maker/dxf.hpp"
 #include "model_maker/view_cube.hpp"
 
@@ -863,6 +864,7 @@ void Application::drawOwnerButton(const DRAWITEMSTRUCT& item) {
 }
 
 static void trimExtendLog(const std::wstring& message) noexcept {
+    if (!mm::debugLogEnabled()) return;
     try {
         std::ofstream log("model-maker-trim.log", std::ios::app);
         log << "[" << GetTickCount() << "] " << wideToUtf8(message) << "\n";
@@ -1187,7 +1189,7 @@ LRESULT Application::handleCanvasMessage(UINT message, WPARAM wParam, LPARAM lPa
             static int wheelLogCount = 0;
             if (wheelLogCount < 60) {
                 ++wheelLogCount;
-                FILE* diag = fopen("model-maker-render.log", "a");
+                FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
                 if (diag) {
                     fprintf(diag, "WHEEL-EVT n=%d delta=%d t=%llu\n",
                             wheelLogCount, wheelDelta,
@@ -1329,7 +1331,7 @@ void Application::onCanvasPaint() {
         static bool sessionLogged = false;
         if (!sessionLogged) {
             sessionLogged = true;
-            FILE* diag = fopen("model-maker-render.log", "a");
+            FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
             if (diag) { fprintf(diag, "SESSION-START build=2026-08-18-bench\n"); fclose(diag); }
         }
     }
@@ -1715,7 +1717,8 @@ void Application::onCharacter(wchar_t character) {
     } else if (character == L'\b') {
         if (!input_.empty()) input_.pop_back();
     } else if ((character >= L'0' && character <= L'9') || character == L'-' || character == L'+' ||
-               character == L'.' || character == L',' || character == L'<' || character == L'@')
+               character == L'.' || character == L',' || character == L';' || character == L'<' ||
+               character == L'@')
         input_.push_back(character);
     SetCursor(currentCanvasCursor());
     updateStatus(); invalidateCanvas();
@@ -1909,6 +1912,8 @@ std::vector<std::string> Application::layerNames() const {
 }
 
 bool Application::createLayer(std::string name) {
+    // Katman islemi kendi geri alma kaydini acar (son cizim komutuna yapismaz).
+    pushUndoSnapshot();
     bool ok = document_.createLayer(std::move(name));
     if (ok) refreshLayerList();
     return ok;
@@ -1916,6 +1921,7 @@ bool Application::createLayer(std::string name) {
 
 bool Application::deleteLayer(const std::string& name) {
     if (name == "0") return false; // cannot delete default layer
+    pushUndoSnapshot();
     bool ok = document_.deleteLayer(name);
     if (ok) refreshLayerList();
     return ok;
@@ -1923,6 +1929,7 @@ bool Application::deleteLayer(const std::string& name) {
 
 bool Application::renameLayer(const std::string& oldName, std::string newName) {
     if (oldName == "0") return false; // cannot rename default layer
+    pushUndoSnapshot();
     bool ok = document_.renameLayer(oldName, std::move(newName));
     if (ok) refreshLayerList();
     return ok;
@@ -2193,9 +2200,10 @@ bool Application::applyTrimExtendTarget(std::size_t target, const Vec3& pickPoin
         for (const auto& piece : *result)
             if (const auto bounds = pieceBounds(piece)) includeWorldBounds(*bounds);
 
-        document_.replaceModel(target, std::move(*result));
-
+        // Geri alma kaydi DEGISIKLIKTEN ONCE acilir; aksi halde trim bir
+        // onceki komutun kaydina eklenir ve Ctrl+Z ikisini birden geri alir.
         pushUndoSnapshot();
+        document_.replaceModel(target, std::move(*result));
         if (haveRefresh) {
             snapPreviewActive_ = false; // tıklama boyaması tam kare olmalı
             constexpr LONG inflate = 24;
@@ -3172,7 +3180,7 @@ void Application::toggleGpuLines() {
                 renderBackend_->initialize(canvas_, canvasRect.right, canvasRect.bottom);
         }
     }
-    FILE* diag = fopen("model-maker-render.log", "a");
+    FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
     if (diag) {
         const bool glWillBeActive = gpuLinesEnabled_ && renderBackend_ &&
                                     renderBackend_->isHardwareAccelerated();
@@ -3221,9 +3229,14 @@ void Application::openDocument() {
     const auto path = chooseFile(false); if (!path) return;
     try {
         document_.load(*path);
-        refreshLayerCombo();
+        if (workPlanePicking_) cancelWorkPlaneCommand();
         if (transformCommand_ != TransformCommand::None) cancelTransformCommand();
-        else cancelDrawing();
+        cancelDrawing();
+        hover_.reset();
+        refreshLayerCombo();
+        updateControls();
+        updateStatus();
+        invalidateCanvas();
     } catch (const std::exception& error) { showError(L"Dosya açılamadı", error); }
 }
 

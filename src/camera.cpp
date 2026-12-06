@@ -74,12 +74,14 @@ std::optional<Vec3> Camera::unprojectToPlane(Vec2 screenPoint, int viewportWidth
                     isoM02_ * px + isoM12_ * py + isoM22_ * pz};
         }
         ensureViewCache();
-        const Vec3 yawed{point.x, point.y * cp_ + point.z * sp_,
-                         -point.y * sp_ + point.z * cp_};
-        const Vec3 unrolled{yawed.x * cy_ - yawed.z * sy_, yawed.y,
-                            yawed.x * sy_ + yawed.z * cy_};
-        return Vec3{unrolled.x * cr_ - unrolled.y * sr_,
-                    unrolled.x * sr_ + unrolled.y * cr_, unrolled.z};
+        // viewTransform = Roll * Pitch * Yaw; tersi ters sirayla uygulanir:
+        // once roll, sonra pitch, en son yaw geri alinir.
+        const Vec3 unrolled{point.x * cr_ + point.y * sr_,
+                            -point.x * sr_ + point.y * cr_, point.z};
+        const Vec3 unpitched{unrolled.x, unrolled.y * cp_ + unrolled.z * sp_,
+                             -unrolled.y * sp_ + unrolled.z * cp_};
+        return Vec3{unpitched.x * cy_ - unpitched.z * sy_, unpitched.y,
+                    unpitched.x * sy_ + unpitched.z * cy_};
     };
 
     const Vec3 origin = center3D_ + inverseRotate({cameraX, cameraY, -1.0});
@@ -255,12 +257,19 @@ void Camera::setView(StandardView view) noexcept {
         isoM20_ =  0.5773502691896257; isoM21_ =  0.5773502691896257; isoM22_ =  0.5773502691896257;
         yaw_ = 0.0; pitch_ = 0.0; roll_ = 0.0;
         break;
+    // Dunya Z yukari (izometrik matrisle ayni). AutoCAD kurali:
+    //   On   : -Y'den bakar, X saga, Z yukari
+    //   Arka : +Y'den bakar, X sola, Z yukari
+    //   Sol  : -X'ten bakar, -Y saga, Z yukari
+    //   Sag  : +X'ten bakar, +Y saga, Z yukari
+    //   Ust  : +Z'den bakar, X saga, Y yukari
+    //   Alt  : -Z'den bakar, Y yukari
     case StandardView::Top: yaw_ = 0.0; pitch_ = 0.0; roll_ = 0.0; useIso_ = false; break;
     case StandardView::Bottom: yaw_ = pi; pitch_ = 0.0; roll_ = 0.0; useIso_ = false; break;
-    case StandardView::Front: yaw_ = 0.0; pitch_ = halfPi; roll_ = 0.0; useIso_ = false; break;
-    case StandardView::Back: yaw_ = 0.0; pitch_ = -halfPi; roll_ = 0.0; useIso_ = false; break;
-    case StandardView::Left: yaw_ = halfPi; pitch_ = 0.0; roll_ = 0.0; useIso_ = false; break;
-    case StandardView::Right: yaw_ = -halfPi; pitch_ = 0.0; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Front: yaw_ = 0.0; pitch_ = -halfPi; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Back: yaw_ = pi; pitch_ = halfPi; roll_ = 0.0; useIso_ = false; break;
+    case StandardView::Left: yaw_ = halfPi; pitch_ = 0.0; roll_ = halfPi; useIso_ = false; break;
+    case StandardView::Right: yaw_ = -halfPi; pitch_ = 0.0; roll_ = -halfPi; useIso_ = false; break;
     }
     invalidateViewCache();
 }

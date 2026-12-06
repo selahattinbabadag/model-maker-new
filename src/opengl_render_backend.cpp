@@ -1,4 +1,5 @@
 #include "model_maker/opengl_render_backend.hpp"
+#include "model_maker/debug_log.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -594,7 +595,7 @@ bool OpenGLRenderBackend::renderBatchToDc(
     if (!initialized_ || models.empty()) return false;
     const auto glDiag = [this](const char* step) {
         if (glDiagCount_ >= 8) return;
-        FILE* diag = fopen("model-maker-render.log", "a");
+        FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
         if (diag) { fprintf(diag, "GLDIAG %d %s\n", glDiagCount_, step); fclose(diag); }
     };
     HDC hdc = static_cast<HDC>(deviceContext_);
@@ -644,7 +645,7 @@ bool OpenGLRenderBackend::renderBatchToDc(
         }
         const std::size_t probePx = 302 + 413 * static_cast<std::size_t>(width);
         const std::size_t probe = probePx * 4;
-        FILE* diag = fopen("model-maker-render.log", "a");
+        FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
         if (diag) {
             fprintf(diag,
                 "GLDIAG %d READBACK center=%u,%u,%u,%u opaque=%zu/%zu firstOpaque=%zu,%zu "
@@ -820,7 +821,7 @@ void OpenGLRenderBackend::renderBatch(const GpuLineBatch& batch, const Camera& c
         const float ndcY = cw != 0.0f ? cy / cw : cy;
         const float glPx = (ndcX + 1.0f) * 0.5f * static_cast<float>(width);
         const float glPy = (1.0f - ndcY) * 0.5f * static_cast<float>(height);
-        FILE* diag = fopen("model-maker-render.log", "a");
+        FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
         if (diag) {
             fprintf(diag, "GLDIAG MVP proj=%s v0=(%.2f,%.2f,%.2f) clip=(%.2f,%.2f) idx=%zu "
                     "gdiPx=(%.1f,%.1f) glPx=(%.1f,%.1f) delta=(%.1f,%.1f)\n",
@@ -841,7 +842,7 @@ void OpenGLRenderBackend::renderBatch(const GpuLineBatch& batch, const Camera& c
     glBindVertexArray(0);
     if (errDiagCount_ < 3) {
         ++errDiagCount_;
-        FILE* diag = fopen("model-maker-render.log", "a");
+        FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
         if (diag) {
             if (glGetError)
                 fprintf(diag, "GLDIAG GLERROR=0x%X after draw (idx=%zu)\n",

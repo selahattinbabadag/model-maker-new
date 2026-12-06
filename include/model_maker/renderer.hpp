@@ -247,6 +247,9 @@ public:
     // document revizyonu / secim kumesi / model sayisi degisince yeniden kurulur.
     mutable std::vector<std::pair<std::size_t, WireframeModel>> cachedGpuBatch_{};
     mutable std::uint64_t cachedGpuRevision_{0};
+    // Batch her yeniden kuruldugunda artar; GPU yukleme etiketi budur. Yalniz
+    // belge revizyonu kullanmak secim degisikliginde yeniden yuklemeyi atliyordu.
+    mutable std::uint64_t cachedGpuGeneration_{0};
     mutable std::size_t cachedGpuSelectionSig_{0};
     mutable std::size_t cachedGpuModelCount_{0};
     mutable bool cachedGpuBatchValid_{false};

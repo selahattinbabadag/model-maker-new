@@ -18,13 +18,15 @@ struct Bounds3 {
 };
 
 struct UndoOp {
-    enum class Kind { Add, Delete, Replace, Move };
+    enum class Kind { Add, Delete, Replace, Move, Properties };
     Kind kind{Kind::Add};
     std::size_t index{};
     std::vector<WireframeModel> beforeModels; // delete: silinenler; replace: eski model
     std::vector<WireframeModel> afterModels;  // add: eklenen; replace: yeni modeller
     std::vector<std::size_t> indices;         // delete (azalan) / move: etkilenen indeksler
     Vec3 displacement{};                      // move: uygulanan yer değiştirme
+    std::vector<EntityProperties> beforeProperties; // properties: indices ile hizali eski ozellikler
+    std::vector<EntityProperties> afterProperties;  // properties: indices ile hizali yeni ozellikler
 };
 struct UndoRecord {
     std::vector<UndoOp> ops;
@@ -85,7 +87,8 @@ public:
 
     void setBeamLoad(std::size_t modelIndex, BeamLoad load);
     std::optional<BeamLoad> getBeamLoad(std::size_t modelIndex) const;
-    const std::unordered_map<std::size_t, BeamLoad>& beamLoads() const noexcept;
+    // Model indeksine gore anlik goruntu (yukler modelin kendisinde saklanir).
+    const std::unordered_map<std::size_t, BeamLoad>& beamLoads() const;
     void clearBeamLoads();
 
 private:
@@ -110,6 +113,8 @@ private:
                           std::vector<std::size_t>& result) const;
     void recordUndoOp(UndoOp op);
     void recordLayerState();
+    void recordPropertyChanges(const std::vector<std::size_t>& indices,
+                               std::vector<EntityProperties> before);
     void markPending(std::size_t index);
     void applyUndoOp(const UndoOp& op, bool forward);
 
@@ -128,7 +133,7 @@ private:
     mutable std::vector<SpatialNode> spatialNodes_;
     mutable std::optional<Bounds3> documentBounds_;
     std::unordered_map<std::string, NodeConstraint> nodeConstraints_;
-    std::unordered_map<std::size_t, BeamLoad> beamLoads_;
+    mutable std::unordered_map<std::size_t, BeamLoad> beamLoadsView_;
 };
 
 } // namespace mm

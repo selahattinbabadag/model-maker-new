@@ -72,6 +72,11 @@ struct EntityProperties {
     bool operator==(const EntityProperties&) const = default;
 };
 
+struct BeamLoad {
+    double wY{}; // vertical distributed load (kN/m, positive = -Y direction)
+    double wZ{}; // lateral distributed load (kN/m)
+};
+
 class WireframeModel {
 public:
     WireframeModel() = default;
@@ -103,6 +108,13 @@ public:
     void translate(const Vec3& offset) noexcept;
     void rotateAroundZ(const Vec3& center, double radians) noexcept;
     void rotateAroundAxis(const Vec3& center, const Vec3& axis, double radians) noexcept;
+    // Dosyadan geri yukleme icin: analitik daire ve ekleme noktasi bilgisi.
+    void setAnalyticCircle(const Vec3& center, double radius) noexcept;
+    void setInsertionPoint(std::optional<Vec3> point) noexcept;
+    // Kiris yuku modele baglidir: silme/ekleme indeksleri kaydirsa da yuk
+    // dogru kiriste kalir ve undo/redo ile birlikte geri gelir.
+    const std::optional<BeamLoad>& beamLoad() const noexcept;
+    void setBeamLoad(std::optional<BeamLoad> load) noexcept;
 
 private:
     std::vector<Vec3> vertices_;
@@ -113,6 +125,7 @@ private:
     std::optional<Vec3> insertionPoint_;
     std::optional<Vec3> analyticCenter_;
     std::optional<double> analyticRadius_;
+    std::optional<BeamLoad> beamLoad_;
     EntityProperties properties_;
 };
 struct ProfileDefinition {
@@ -133,9 +146,5 @@ struct NodeConstraint {
     void setPinned() noexcept { ux = uy = uz = true; rx = ry = rz = false; }
     void setFixed() noexcept { ux = uy = uz = rx = ry = rz = true; }
     void setFree() noexcept { ux = uy = uz = rx = ry = rz = false; }
-};
-struct BeamLoad {
-    double wY{}; // vertical distributed load (kN/m, positive = -Y direction)
-    double wZ{}; // lateral distributed load (kN/m)
 };
 } // namespace mm

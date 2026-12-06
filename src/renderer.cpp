@@ -1,4 +1,5 @@
 #include "model_maker/renderer.hpp"
+#include "model_maker/debug_log.hpp"
 #include "model_maker/opengl_render_backend.hpp"
 #include <algorithm>
 #include <array>
@@ -733,7 +734,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
         motionBaseWidth_ == width && motionBaseHeight_ == height) {
         if (lastMotionPath_ != 0) {
             lastMotionPath_ = 0;
-            FILE* diag = fopen("model-maker-render.log", "a");
+            FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
             if (diag) { fprintf(diag, "FASTPATH\n"); fclose(diag); }
         }
         // Doğrudan hedefe: taban tek blit + geri bildirim — ara tampon ve
@@ -804,7 +805,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     if (draft.interactiveNavigation) {
         if (lastMotionPath_ != 1) {
             lastMotionPath_ = 1;
-            FILE* diag = fopen("model-maker-render.log", "a");
+            FILE* diag = mm::openDebugLog("model-maker-render.log", "a");
             if (diag) {
                 const char* reason = !motionBaseValid_ ? "NOBASE"
                     : (motionBaseWidth_ != width || motionBaseHeight_ != height)
@@ -940,6 +941,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
                 cachedGpuBatch_.emplace_back(index, std::move(modelCopy));
             }
             cachedGpuRevision_ = revision;
+            ++cachedGpuGeneration_;
             cachedGpuSelectionSig_ = selectionSig;
             cachedGpuModelCount_ = modelCount;
             cachedGpuBatchValid_ = true;
@@ -1018,7 +1020,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     if (useGpuLines) {
         glBackend->renderBatchToDc(
             gpuBatchPtr ? *gpuBatchPtr : emptyGpuBatch_, camera, width, height, dc,
-            mode == EditMode::Draw2D, document.revision());
+            mode == EditMode::Draw2D, cachedGpuGeneration_);
         performance.drawCalls += glBackend->drawCallsPerFrame();
     }
 
@@ -1234,9 +1236,11 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
             const double len = std::hypot(p2.x - p1.x, p2.y - p1.y);
             if (len < 1.0) continue;
             const int steps = std::max(1, static_cast<int>(len / 25.0));
-            const double w = load.wY + load.wZ; // total load magnitude for arrow size
-            const double arrowLen = std::clamp(std::abs(w) * 3.0, 6.0, 20.0);
-            HPEN loadPen = CreatePen(PS_SOLID, 2, w > 0 ? RGB(235, 82, 96) : RGB(72, 211, 121));
+            // Bilesenlerin vektorel buyuklugu (wY=5, wZ=-5 toplami 0 vermesin).
+            const double magnitude = std::hypot(load.wY, load.wZ);
+            const double arrowLen = std::clamp(magnitude * 3.0, 6.0, 20.0);
+            const double dominant = std::abs(load.wY) >= std::abs(load.wZ) ? load.wY : load.wZ;
+            HPEN loadPen = CreatePen(PS_SOLID, 2, dominant > 0 ? RGB(235, 82, 96) : RGB(72, 211, 121));
             const HGDIOBJ oldLoadPen = SelectObject(dc, loadPen);
             for (int i = 0; i <= steps; ++i) {
                 const double t = (steps == 0) ? 0.5 : static_cast<double>(i) / steps;

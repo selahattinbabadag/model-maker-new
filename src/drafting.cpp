@@ -40,11 +40,53 @@ int priority(SnapType type) noexcept {
     }
 }
 
-struct CircleInfo { Vec3 center{}; double radius{}; };
+// u/v: dairenin duzlemindeki eksenler. XY dairelerinde dunya X/Y'dir (AutoCAD
+// quadrant kurali); baska duzlemdeki dairelerde dairenin kendi duzlemidir.
+struct CircleInfo {
+    Vec3 center{};
+    double radius{};
+    Vec3 u{1.0, 0.0, 0.0};
+    Vec3 v{0.0, 1.0, 0.0};
+    Vec3 normal{0.0, 0.0, 1.0};
+};
+
+double dot3D(const Vec3& a, const Vec3& b) noexcept { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 cross3D(const Vec3& a, const Vec3& b) noexcept {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+std::optional<Vec3> unit3D(const Vec3& value) noexcept {
+    const double length = std::sqrt(dot3D(value, value));
+    if (length <= epsilon) return std::nullopt;
+    return value * (1.0 / length);
+}
+
+// Newell yontemiyle kapali poligon normali.
+std::optional<Vec3> polygonNormal(const std::vector<Vec3>& vertices) noexcept {
+    Vec3 normal{};
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        const Vec3& a = vertices[i];
+        const Vec3& b = vertices[(i + 1) % vertices.size()];
+        normal.x += (a.y - b.y) * (a.z + b.z);
+        normal.y += (a.z - b.z) * (a.x + b.x);
+        normal.z += (a.x - b.x) * (a.y + b.y);
+    }
+    return unit3D(normal);
+}
 
 std::optional<CircleInfo> detectCircle(const WireframeModel& model) noexcept {
-    if (model.analyticCenter() && model.analyticRadius())
-        return CircleInfo{*model.analyticCenter(), *model.analyticRadius()};
+    if (model.analyticCenter() && model.analyticRadius()) {
+        CircleInfo info{*model.analyticCenter(), *model.analyticRadius()};
+        const auto normal = polygonNormal(model.vertices());
+        if (normal && std::abs(normal->z) < 1.0 - 1e-9) {
+            const auto u = unit3D(model.vertices().front() - info.center);
+            if (u) {
+                info.normal = *normal;
+                info.u = *u;
+                info.v = cross3D(*normal, *u);
+            }
+        }
+        return info;
+    }
     const auto& vertices = model.vertices();
     if (vertices.size() < 8 || model.edges().size() != vertices.size()) return std::nullopt;
     Vec3 center{};
@@ -126,10 +168,16 @@ void addCandidate(std::vector<Candidate>& candidates, const Vec3& point, SnapTyp
         candidates.push_back({point, type, distance});
 }
 
+using ScreenProjector = std::function<Vec2(const Vec3&)>;
+
+// screenProject verilirse (3B), NEAREST/EXTENSION/PARALLEL parametreleri ekran
+// uzayinda, PERPENDICULAR 3B uzayda hesaplanir. Verilmezse (2B) dunya XY'si.
 std::vector<Candidate> objectCandidates(const Vec3& cursor, const Document& document,
                                         double tolerance, const Metric& metric,
                                         std::optional<Vec3> referencePoint,
-                                        const std::vector<std::size_t>* candidateIndices = nullptr) {
+                                        const std::vector<std::size_t>* candidateIndices = nullptr,
+                                        const ScreenProjector* screenProject = nullptr,
+                                        Vec2 screenCursor = {}) {
     std::vector<Candidate> candidates;
     struct Segment { Vec3 a; Vec3 b; bool analyticCircle{}; };
     std::vector<Segment> segments;
@@ -171,54 +219,104 @@ std::vector<Candidate> objectCandidates(const Vec3& cursor, const Document& docu
             if (circle) continue;
             addCandidate(candidates, (a + b) * 0.5, SnapType::Midpoint, tolerance, metric);
             const Vec3 direction = b - a;
-            const double lengthSquared = dot2D(direction, direction);
-            if (lengthSquared <= epsilon) continue;
-            const double rawT = dot2D(cursor - a, direction) / lengthSquared;
-            const double clampedT = std::clamp(rawT, 0.0, 1.0);
+            // Kenar uzerindeki parametre: 2B'de dunya XY, 3B'de ekran uzayi.
+            // (3B'de dunya XY kullanmak dusey kenarlari tamamen atliyordu.)
+            const auto parameterAlong = [&](const Vec3& from, const Vec3& dir, const Vec3& worldPoint,
+                                            const Vec2* screenPoint) -> std::optional<double> {
+                if (screenProject) {
+                    const Vec2 pa = (*screenProject)(from);
+                    const Vec2 pb = (*screenProject)(from + dir);
+                    const double dx = pb.x - pa.x, dy = pb.y - pa.y;
+                    const double lengthSquared = dx * dx + dy * dy;
+                    if (lengthSquared <= epsilon) return std::nullopt;
+                    const Vec2 q = screenPoint ? *screenPoint : (*screenProject)(worldPoint);
+                    return ((q.x - pa.x) * dx + (q.y - pa.y) * dy) / lengthSquared;
+                }
+                const double lengthSquared = dot2D(dir, dir);
+                if (lengthSquared <= epsilon) return std::nullopt;
+                return dot2D(worldPoint - from, dir) / lengthSquared;
+            };
+            const auto rawT = parameterAlong(a, direction, cursor, screenProject ? &screenCursor : nullptr);
+            if (!rawT) continue;
+            const double clampedT = std::clamp(*rawT, 0.0, 1.0);
             addCandidate(candidates, a + direction * clampedT, SnapType::Nearest, tolerance, metric);
-            if (rawT < 0.0 || rawT > 1.0)
-                addCandidate(candidates, a + direction * rawT, SnapType::Extension, tolerance, metric);
+            if (*rawT < 0.0 || *rawT > 1.0)
+                addCandidate(candidates, a + direction * *rawT, SnapType::Extension, tolerance, metric);
             if (referencePoint) {
-                const double perpendicularT = dot2D(*referencePoint - a, direction) / lengthSquared;
-                if (perpendicularT >= 0.0 && perpendicularT <= 1.0)
-                    addCandidate(candidates, a + direction * perpendicularT,
+                std::optional<double> perpendicularT;
+                if (screenProject) {
+                    const double length3 = dot3D(direction, direction);
+                    if (length3 > epsilon) perpendicularT = dot3D(*referencePoint - a, direction) / length3;
+                } else {
+                    perpendicularT = parameterAlong(a, direction, *referencePoint, nullptr);
+                }
+                if (perpendicularT && *perpendicularT >= 0.0 && *perpendicularT <= 1.0)
+                    addCandidate(candidates, a + direction * *perpendicularT,
                                  SnapType::Perpendicular, tolerance, metric);
-                const double parallelT = dot2D(cursor - *referencePoint, direction) / lengthSquared;
-                addCandidate(candidates, *referencePoint + direction * parallelT,
-                             SnapType::Parallel, tolerance, metric);
+                std::optional<double> parallelT;
+                if (screenProject) {
+                    parallelT = parameterAlong(*referencePoint, direction, cursor, &screenCursor);
+                } else {
+                    parallelT = parameterAlong(*referencePoint, direction, cursor, nullptr);
+                }
+                if (parallelT)
+                    addCandidate(candidates, *referencePoint + direction * *parallelT,
+                                 SnapType::Parallel, tolerance, metric);
             }
         }
 
         if (circle) {
+            const auto onCircle = [&](double x, double y) {
+                return circle->center + circle->u * x + circle->v * y;
+            };
             addCandidate(candidates, circle->center, SnapType::Center, tolerance, metric);
-            addCandidate(candidates, {circle->center.x + circle->radius, circle->center.y, circle->center.z},
-                         SnapType::Quadrant, tolerance, metric);
-            addCandidate(candidates, {circle->center.x - circle->radius, circle->center.y, circle->center.z},
-                         SnapType::Quadrant, tolerance, metric);
-            addCandidate(candidates, {circle->center.x, circle->center.y + circle->radius, circle->center.z},
-                         SnapType::Quadrant, tolerance, metric);
-            addCandidate(candidates, {circle->center.x, circle->center.y - circle->radius, circle->center.z},
-                         SnapType::Quadrant, tolerance, metric);
-            const Vec3 radial = cursor - circle->center;
-            const double radialLength = std::hypot(radial.x, radial.y);
-            if (radialLength > epsilon) {
-                addCandidate(candidates,
-                    {circle->center.x + radial.x * circle->radius / radialLength,
-                     circle->center.y + radial.y * circle->radius / radialLength, circle->center.z},
-                    SnapType::Nearest, tolerance, metric);
+            addCandidate(candidates, onCircle(circle->radius, 0.0), SnapType::Quadrant, tolerance, metric);
+            addCandidate(candidates, onCircle(-circle->radius, 0.0), SnapType::Quadrant, tolerance, metric);
+            addCandidate(candidates, onCircle(0.0, circle->radius), SnapType::Quadrant, tolerance, metric);
+            addCandidate(candidates, onCircle(0.0, -circle->radius), SnapType::Quadrant, tolerance, metric);
+            // Imleci dairenin duzleminde yerel koordinata indir.
+            const auto toLocal = [&](const Vec3& point) {
+                const Vec3 relative = point - circle->center;
+                return Vec2{dot3D(relative, circle->u), dot3D(relative, circle->v)};
+            };
+            std::optional<Vec2> nearestLocal;
+            if (screenProject) {
+                // 3B: daire kenarlari arasindan ekranda en yakin nokta, sonra
+                // tam daireye radyal olarak oturtulur.
+                double best = std::numeric_limits<double>::infinity();
+                for (const auto& edge : model.edges()) {
+                    const Vec3& p = vertices[edge.from];
+                    const Vec3& q = vertices[edge.to];
+                    const Vec2 sp = (*screenProject)(p), sq = (*screenProject)(q);
+                    const double dx = sq.x - sp.x, dy = sq.y - sp.y;
+                    const double l2 = dx * dx + dy * dy;
+                    const double t = l2 <= epsilon ? 0.0
+                        : std::clamp(((screenCursor.x - sp.x) * dx + (screenCursor.y - sp.y) * dy) / l2, 0.0, 1.0);
+                    const double distance = std::hypot(sp.x + dx * t - screenCursor.x, sp.y + dy * t - screenCursor.y);
+                    if (distance < best) { best = distance; nearestLocal = toLocal(p + (q - p) * t); }
+                }
+            } else {
+                nearestLocal = toLocal(cursor);
+            }
+            if (nearestLocal) {
+                const double radialLength = std::hypot(nearestLocal->x, nearestLocal->y);
+                if (radialLength > epsilon)
+                    addCandidate(candidates,
+                                 onCircle(nearestLocal->x * circle->radius / radialLength,
+                                          nearestLocal->y * circle->radius / radialLength),
+                                 SnapType::Nearest, tolerance, metric);
             }
             if (referencePoint) {
-                const Vec3 base = *referencePoint - circle->center;
-                const double d2 = dot2D(base, base);
+                const Vec2 base = toLocal(*referencePoint);
+                const double d2 = base.x * base.x + base.y * base.y;
                 const double r2 = circle->radius * circle->radius;
                 if (d2 >= r2 - epsilon && d2 > epsilon) {
                     const double root = std::sqrt(std::max(0.0, d2 - r2));
                     for (double sign : {-1.0, 1.0}) {
-                        const Vec3 tangent{
-                            circle->center.x + (r2 * base.x - sign * circle->radius * root * base.y) / d2,
-                            circle->center.y + (r2 * base.y + sign * circle->radius * root * base.x) / d2,
-                            circle->center.z};
-                        addCandidate(candidates, tangent, SnapType::Tangent, tolerance, metric);
+                        addCandidate(candidates,
+                            onCircle((r2 * base.x - sign * circle->radius * root * base.y) / d2,
+                                     (r2 * base.y + sign * circle->radius * root * base.x) / d2),
+                            SnapType::Tangent, tolerance, metric);
                     }
                 }
             }
@@ -365,8 +463,11 @@ SnapResult SnapEngine::snap3D(const Vec2& screenCursor, const Document& document
         };
         const auto nearby = projectedCandidates(screenCursor, document, camera, viewportWidth,
                                                 viewportHeight, objectTolerancePixels);
+        const ScreenProjector project = [&](const Vec3& point) {
+            return camera.project(point, viewportWidth, viewportHeight);
+        };
         auto candidates = objectCandidates(*raw, document, objectTolerancePixels, metric,
-                                           referencePoint, &nearby);
+                                           referencePoint, &nearby, &project, screenCursor);
         struct ProjectedEdge { Vec3 a; Vec3 b; Vec2 pa; Vec2 pb; };
         std::vector<ProjectedEdge> edges;
         constexpr std::size_t apparentIntersectionEdgeLimit = 512;
@@ -421,6 +522,23 @@ SnapResult SnapEngine::snap3D(const Vec2& screenCursor, const Document& document
 
 std::optional<Vec3> parseDynamicPoint(std::wstring_view text, std::optional<Vec3> origin,
                                       std::optional<Vec3> directionPoint) noexcept {
+    // Ondalik virgul destegi: ';' iceren girdide koordinat ayiraci ';', ondalik
+    // ayiraci ',' kabul edilir (ornek "12,5;3,25" = 12.5, 3.25). ';' yoksa
+    // AutoCAD kurali gecerlidir: "12,5" = (12, 5) noktasi.
+    if (text.find(L';') != std::wstring_view::npos) {
+        try {
+            std::wstring normalized(text);
+            if (normalized.find(L'.') != std::wstring::npos) return std::nullopt; // karisik kullanim
+            for (auto& character : normalized) {
+                if (character == L',') character = L'.';
+                else if (character == L';') character = L',';
+            }
+            if (normalized.find(L';') != std::wstring::npos) return std::nullopt;
+            return parseDynamicPoint(normalized, origin, directionPoint);
+        } catch (...) {
+            return std::nullopt;
+        }
+    }
     const bool relative = !text.empty() && text.front() == L'@';
     if (relative) {
         if (!origin) return std::nullopt;
@@ -991,17 +1109,49 @@ std::optional<Vec3> crossingSelectionPickPoint3D(const WireframeModel& model,
     });
 }
 
+// Izometrik (mesafe koruyan) bir donusumu modele uygular: nokta / 3DFACE
+// kimligi, analitik daire bilgisi (merkez donusur, yaricap ayni kalir) ve
+// ekleme noktasi korunur. Daire HANGI duzlemdeyse orada kalir; eskiden daire
+// is duzleminin XY'sinde yeniden kuruldugu icin baska duzleme yatiyordu.
+template <typename Transform>
+WireframeModel mapModelIsometric(const WireframeModel& source, Transform transform) {
+    WireframeModel result;
+    if (source.isPointEntity() && !source.vertices().empty()) {
+        result = WireframeModel::point(transform(source.vertices().front()));
+    } else if (source.isFace3D() && source.vertices().size() == 4) {
+        result = WireframeModel::face3D({transform(source.vertices()[0]), transform(source.vertices()[1]),
+                                         transform(source.vertices()[2]), transform(source.vertices()[3])});
+    } else {
+        std::vector<Vec3> vertices;
+        vertices.reserve(source.vertices().size());
+        for (const auto& vertex : source.vertices()) vertices.push_back(transform(vertex));
+        result = WireframeModel(std::move(vertices), source.edges(), source.faces());
+        if (source.analyticCenter() && source.analyticRadius())
+            result.setAnalyticCircle(transform(*source.analyticCenter()), *source.analyticRadius());
+    }
+    if (const auto insertion = source.insertionPoint()) result.setInsertionPoint(transform(*insertion));
+    result.setProperties(source.properties());
+    return result;
+}
+
 std::optional<WireframeModel> offsetModel2D(const WireframeModel& source, double distance,
                                             const Vec3& sidePoint) {
     if (!std::isfinite(distance) || distance <= epsilon) return std::nullopt;
     if (source.analyticCenter() && source.analyticRadius()) {
         const Vec3 center = *source.analyticCenter();
         const double radius = *source.analyticRadius();
-        const bool outside = distance2D(sidePoint, center) >= radius;
+        const Vec3 toSide = sidePoint - center;
+        const bool outside = std::sqrt(toSide.x * toSide.x + toSide.y * toSide.y + toSide.z * toSide.z) >= radius;
         const double offsetRadius = outside ? radius + distance : radius - distance;
         if (offsetRadius <= epsilon) return std::nullopt;
-        WireframeModel result = WireframeModel::circle(center, offsetRadius,
-            std::max<std::size_t>(3, source.vertices().size()));
+        // Daire kendi duzleminde radyal olcekleniyor (XY disi daireler de
+        // duzlemlerini korur).
+        const double scale = offsetRadius / radius;
+        std::vector<Vec3> scaled;
+        scaled.reserve(source.vertices().size());
+        for (const auto& vertex : source.vertices()) scaled.push_back(center + (vertex - center) * scale);
+        WireframeModel result(std::move(scaled), source.edges(), source.faces());
+        result.setAnalyticCircle(center, offsetRadius);
         result.setProperties(source.properties());
         return result;
     }
@@ -1023,21 +1173,46 @@ std::optional<WireframeModel> offsetModel2D(const WireframeModel& source, double
         }
     }
     if (!chain) return std::nullopt;
+    // Zincir n-1 (acik) veya n (kapali) kenar olmali; aksi halde asagidaki
+    // kose birlestirme lines[] disina tasar.
+    if (edges.size() != (closed ? n : n - 1)) return std::nullopt;
 
     // Her segmentin ofset doğrusu (tıklanan tarafa göre paralel)
     struct OffsetLine { Vec3 a; Vec3 b; };
     std::vector<OffsetLine> lines;
     lines.reserve(edges.size());
+    // Taraf TEK kez, tiklanan noktaya en yakin segmentten belirlenir ve tum
+    // segmentlere yol yonune gore (sol/sag) ayni uygulanir. Segment basina
+    // ayri karar zikzak/icbukey polyline'larda kopuk ofset uretiyordu.
+    double sign = 0.0;
+    {
+        double bestDistance = std::numeric_limits<double>::infinity();
+        for (const auto& edge : edges) {
+            if (edge.from >= n || edge.to >= n) return std::nullopt;
+            const Vec3& from = vertices[edge.from];
+            const Vec3& to = vertices[edge.to];
+            const double dx = to.x - from.x;
+            const double dy = to.y - from.y;
+            const double lengthSquared = dx * dx + dy * dy;
+            if (lengthSquared <= epsilon * epsilon) return std::nullopt;
+            const double t = std::clamp(((sidePoint.x - from.x) * dx + (sidePoint.y - from.y) * dy) /
+                                        lengthSquared, 0.0, 1.0);
+            const double distanceToSegment = std::hypot(sidePoint.x - (from.x + dx * t),
+                                                        sidePoint.y - (from.y + dy * t));
+            if (distanceToSegment < bestDistance) {
+                bestDistance = distanceToSegment;
+                const double side = dx * (sidePoint.y - from.y) - dy * (sidePoint.x - from.x);
+                sign = std::abs(side) <= epsilon ? 0.0 : (side > 0.0 ? 1.0 : -1.0);
+            }
+        }
+    }
+    if (sign == 0.0) return std::nullopt;
     for (const auto& edge : edges) {
         const Vec3& from = vertices[edge.from];
         const Vec3& to = vertices[edge.to];
         const double dx = to.x - from.x;
         const double dy = to.y - from.y;
         const double length = std::hypot(dx, dy);
-        if (length <= epsilon) return std::nullopt;
-        const double side = dx * (sidePoint.y - from.y) - dy * (sidePoint.x - from.x);
-        if (std::abs(side) <= epsilon) return std::nullopt;
-        const double sign = side > 0.0 ? 1.0 : -1.0;
         const Vec3 displacement{-dy * sign * distance / length,
                                  dx * sign * distance / length, 0.0};
         lines.push_back({from + displacement, to + displacement});
@@ -1103,23 +1278,7 @@ std::optional<WireframeModel> mirrorModel2D(const WireframeModel& source, const 
         return Vec3{2.0 * closestX - point.x, 2.0 * closestY - point.y, point.z};
     };
 
-    WireframeModel result;
-    if (source.isPointEntity() && !source.vertices().empty()) {
-        result = WireframeModel::point(reflect(source.vertices().front()));
-    } else if (source.isFace3D() && source.vertices().size() == 4) {
-        result = WireframeModel::face3D({reflect(source.vertices()[0]), reflect(source.vertices()[1]),
-                                         reflect(source.vertices()[2]), reflect(source.vertices()[3])});
-    } else if (source.analyticCenter() && source.analyticRadius()) {
-        result = WireframeModel::circle(reflect(*source.analyticCenter()), *source.analyticRadius(),
-                                        std::max<std::size_t>(3, source.vertices().size()));
-    } else {
-        std::vector<Vec3> vertices;
-        vertices.reserve(source.vertices().size());
-        for (const auto& vertex : source.vertices()) vertices.push_back(reflect(vertex));
-        result = WireframeModel(std::move(vertices), source.edges(), source.faces());
-    }
-    result.setProperties(source.properties());
-    return result;
+    return mapModelIsometric(source, reflect);
 }
 
 std::vector<WireframeModel> linearArray2D(const WireframeModel& source, std::size_t itemCount,
@@ -1348,54 +1507,11 @@ Vec3 fromPlaneCoordinates(const Vec3& point, const WorkPlane& plane) noexcept {
 }
 
 WireframeModel modelToPlaneCoordinates(const WireframeModel& source, const WorkPlane& plane) {
-    WireframeModel result;
-    if (source.isPointEntity() && !source.vertices().empty()) {
-        result = WireframeModel::point(toPlaneCoordinates(source.vertices().front(), plane));
-    } else if (source.isFace3D() && source.vertices().size() == 4) {
-        result = WireframeModel::face3D({toPlaneCoordinates(source.vertices()[0], plane),
-                                         toPlaneCoordinates(source.vertices()[1], plane),
-                                         toPlaneCoordinates(source.vertices()[2], plane),
-                                         toPlaneCoordinates(source.vertices()[3], plane)});
-    } else if (source.analyticCenter() && source.analyticRadius()) {
-        result = WireframeModel::circle(toPlaneCoordinates(*source.analyticCenter(), plane),
-                                        *source.analyticRadius(),
-                                        std::max<std::size_t>(3, source.vertices().size()));
-    } else {
-        std::vector<Vec3> vertices;
-        vertices.reserve(source.vertices().size());
-        for (const auto& vertex : source.vertices())
-            vertices.push_back(toPlaneCoordinates(vertex, plane));
-        result = WireframeModel(std::move(vertices), source.edges(), source.faces());
-    }
-    result.setProperties(source.properties());
-    return result;
+    return mapModelIsometric(source, [&](const Vec3& point) { return toPlaneCoordinates(point, plane); });
 }
 
 WireframeModel modelFromPlaneCoordinates(const WireframeModel& source, const WorkPlane& plane) {
-    WireframeModel result;
-    if (source.isPointEntity() && !source.vertices().empty()) {
-        result = WireframeModel::point(fromPlaneCoordinates(source.vertices().front(), plane));
-    } else if (source.isFace3D() && source.vertices().size() == 4) {
-        result = WireframeModel::face3D({fromPlaneCoordinates(source.vertices()[0], plane),
-                                         fromPlaneCoordinates(source.vertices()[1], plane),
-                                         fromPlaneCoordinates(source.vertices()[2], plane),
-                                         fromPlaneCoordinates(source.vertices()[3], plane)});
-    } else if (source.analyticCenter() && source.analyticRadius()) {
-        const Vec3 localCenter = *source.analyticCenter();
-        WorkPlane shiftedPlane = plane;
-        shiftedPlane.origin = shiftedPlane.origin + shiftedPlane.normal * localCenter.z;
-        result = WireframeModel::circleOnPlane(shiftedPlane, {localCenter.x, localCenter.y},
-                                               *source.analyticRadius(),
-                                               std::max<std::size_t>(3, source.vertices().size()));
-    } else {
-        std::vector<Vec3> vertices;
-        vertices.reserve(source.vertices().size());
-        for (const auto& vertex : source.vertices())
-            vertices.push_back(fromPlaneCoordinates(vertex, plane));
-        result = WireframeModel(std::move(vertices), source.edges(), source.faces());
-    }
-    result.setProperties(source.properties());
-    return result;
+    return mapModelIsometric(source, [&](const Vec3& point) { return fromPlaneCoordinates(point, plane); });
 }
 
 std::vector<WireframeModel> modelsToPlaneCoordinates(const std::vector<WireframeModel>& source,
@@ -1467,23 +1583,7 @@ std::optional<WireframeModel> rotateModel2D(const WireframeModel& source,
                     center.y + sinA * dx + cosA * dy, point.z};
     };
 
-    WireframeModel result;
-    if (source.isPointEntity() && !source.vertices().empty()) {
-        result = WireframeModel::point(rotate(source.vertices().front()));
-    } else if (source.isFace3D() && source.vertices().size() == 4) {
-        result = WireframeModel::face3D({rotate(source.vertices()[0]), rotate(source.vertices()[1]),
-                                         rotate(source.vertices()[2]), rotate(source.vertices()[3])});
-    } else if (source.analyticCenter() && source.analyticRadius()) {
-        result = WireframeModel::circle(rotate(*source.analyticCenter()), *source.analyticRadius(),
-                                        std::max<std::size_t>(3, source.vertices().size()));
-    } else {
-        std::vector<Vec3> vertices;
-        vertices.reserve(source.vertices().size());
-        for (const auto& vertex : source.vertices()) vertices.push_back(rotate(vertex));
-        result = WireframeModel(std::move(vertices), source.edges(), source.faces());
-    }
-    result.setProperties(source.properties());
-    return result;
+    return mapModelIsometric(source, rotate);
 }
 
 std::optional<WireframeModel> rotateModelOnPlane(const WireframeModel& source,
@@ -1596,6 +1696,18 @@ std::optional<FilletResult> filletLinesOnPlane(
                              intersection.y + secondDirection.y * tangentDistance};
     const Vec2 center{intersection.x + bisectorRaw.x / bisectorLength * centerDistance,
                       intersection.y + bisectorRaw.y / bisectorLength * centerDistance};
+
+    // Yaricap cizgilere sigmali: teget nokta, kalan parcanin uzak ucunu gecerse
+    // cizgi ters yone uzayip ust uste binerdi (AutoCAD burada reddeder).
+    const auto reach = [&](const WireframeModel& line, const Vec2& direction) {
+        double best = -std::numeric_limits<double>::infinity();
+        for (const auto& p : line.vertices())
+            best = std::max(best, (p.x - intersection.x) * direction.x + (p.y - intersection.y) * direction.y);
+        return best;
+    };
+    if (reach(firstLocal, firstDirection) < tangentDistance - 1e-9 ||
+        reach(secondLocal, secondDirection) < tangentDistance - 1e-9)
+        return std::nullopt;
 
     const auto farEndpoint = [&](const WireframeModel& line, const Vec2& direction) {
         const Vec3& p0 = line.vertices()[0];

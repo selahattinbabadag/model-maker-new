@@ -201,17 +201,25 @@ void test_camera_standard_view_presets() {
     require(std::abs(camera.yaw() - 3.141592653589793) < 0.001, "Bottom view yaw mismatch");
     require(std::abs(camera.pitch()) < 0.001, "Bottom view pitch mismatch");
 
-    camera.setView(mm::StandardView::Front);
-    require(std::abs(camera.yaw()) < 0.001, "Front view yaw mismatch");
-    require(std::abs(camera.pitch() - 1.5707963267948966) < 0.001, "Front view pitch mismatch");
-
-    camera.setView(mm::StandardView::Back);
-    require(std::abs(camera.yaw()) < 0.001, "Back view yaw mismatch");
-    require(std::abs(camera.pitch() + 1.5707963267948966) < 0.001, "Back view pitch mismatch");
-
-    camera.setView(mm::StandardView::Right);
-    require(std::abs(camera.yaw() + 1.5707963267948966) < 0.001, "Right view yaw mismatch");
-    require(std::abs(camera.pitch()) < 0.001, "Right view pitch mismatch");
+    // Yan gorunusler Z-yukari dunyada AutoCAD kuralina uymali: ekranda yukari
+    // = +Z; On -Y'den, Arka +Y'den, Sol -X'ten, Sag +X'ten bakar.
+    const auto close = [](const mm::Vec3& a, const mm::Vec3& b) {
+        return std::abs(a.x - b.x) < 1e-9 && std::abs(a.y - b.y) < 1e-9 && std::abs(a.z - b.z) < 1e-9;
+    };
+    struct Expected { mm::StandardView view; mm::Vec3 right; mm::Vec3 toViewer; const char* name; };
+    for (const auto& expected : {
+             Expected{mm::StandardView::Front, {1, 0, 0}, {0, -1, 0}, "Front"},
+             Expected{mm::StandardView::Back, {-1, 0, 0}, {0, 1, 0}, "Back"},
+             Expected{mm::StandardView::Left, {0, -1, 0}, {-1, 0, 0}, "Left"},
+             Expected{mm::StandardView::Right, {0, 1, 0}, {1, 0, 0}, "Right"}}) {
+        camera.setView(expected.view);
+        const mm::Vec3 x = camera.viewTransform({1, 0, 0});
+        const mm::Vec3 y = camera.viewTransform({0, 1, 0});
+        const mm::Vec3 z = camera.viewTransform({0, 0, 1});
+        require(close({x.x, y.x, z.x}, expected.right) && close({x.y, y.y, z.y}, {0, 0, 1}) &&
+                    close({x.z, y.z, z.z}, expected.toViewer),
+                std::string(expected.name) + " view must show +Z up from the conventional side");
+    }
 
     camera.setView(mm::StandardView::Isometric);
     require(std::abs(camera.yaw()) < 0.001, "Isometric yaw mismatch");
@@ -1906,6 +1914,243 @@ void test_projected_bounds_culling_rejects_offscreen_3d_models() {
 }
 }
 
+
+void test_mmw_load_resets_history_and_spatial_index() {
+    const auto path = std::filesystem::temp_directory_path() / "model-maker-load-reset.mmw";
+    mm::Document source;
+    source.addLine({100, 100, 0}, {101, 100, 0});
+    source.save(path);
+    mm::Document document;
+    document.pushSnapshot();
+    document.addLine({0, 0, 0}, {1, 0, 0});
+    (void)document.query2D({-1, -1, 0}, {2, 2, 0});
+    const auto revisionBefore = document.revision();
+    document.load(path);
+    std::filesystem::remove(path);
+    require(!document.canUndo() && !document.canRedo(), "Opening a file must clear undo/redo history");
+    require(document.revision() != revisionBefore, "Opening a file must bump the document revision");
+    require(document.query2D({-1, -1, 0}, {2, 2, 0}).empty() &&
+                document.query2D({99, 99, 0}, {102, 102, 0}).size() == 1,
+            "Opening a file with the same model count must rebuild the spatial index");
+}
+
+void test_mmw_round_trip_preserves_properties_circles_layers_and_loads() {
+    const auto path = std::filesystem::temp_directory_path() / "model-maker-mmw3.mmw";
+    mm::Document document;
+    require(document.createLayer("STEEL ROOF"), "Layer must be created");
+    mm::EntityProperties properties;
+    properties.layer = "STEEL ROOF";
+    properties.profileName = "HEA 200";
+    properties.lineType = "DASHED";
+    properties.trueColor = 0x123456;
+    properties.description = "with \"quotes\" and spaces";
+    auto beam = mm::WireframeModel::line({0, 0, 0}, {6, 0, 0});
+    beam.setProperties(properties);
+    document.addModel(beam);
+    document.addModel(mm::WireframeModel::circle({3, 4, 5}, 2.5));
+    document.setBeamLoad(0, mm::BeamLoad{12.5, -3.0});
+    document.save(path);
+    mm::Document loaded;
+    loaded.load(path);
+    std::filesystem::remove(path);
+    require(loaded.models().size() == 2 && loaded.models()[0].properties() == properties,
+            "MMW save/load must keep entity properties");
+    require(loaded.layers().contains("STEEL ROOF") && loaded.layers().contains("0"),
+            "MMW save/load must keep the layer table");
+    require(loaded.models()[1].analyticCenter() == mm::Vec3{3, 4, 5} &&
+                loaded.models()[1].analyticRadius() == 2.5,
+            "MMW save/load must keep circle center and radius");
+    const auto load = loaded.getBeamLoad(0);
+    require(load && load->wY == 12.5 && load->wZ == -3.0, "MMW save/load must keep beam loads");
+}
+
+void test_layer_rename_undo_restores_model_layers() {
+    mm::Document document;
+    document.createLayer("A");
+    auto line = mm::WireframeModel::line({0, 0, 0}, {1, 0, 0});
+    auto properties = line.properties();
+    properties.layer = "A";
+    line.setProperties(properties);
+    document.addModel(line);
+    document.pushSnapshot();
+    require(document.renameLayer("A", "B"), "Rename must succeed");
+    require(document.models()[0].properties().layer == "B", "Rename must move models");
+    require(document.undo(), "Rename must be undoable");
+    require(document.layers().contains("A") && !document.layers().contains("B") &&
+                document.models()[0].properties().layer == "A",
+            "Undoing a rename must restore the layer table and the models' layer names");
+}
+
+void test_new_document_keeps_default_layer() {
+    mm::Document document;
+    document.createLayer("X");
+    document.clear();
+    require(document.layers().contains("0") && document.layers().size() == 1,
+            "A cleared document must keep layer 0");
+}
+
+void test_3d_snap_finds_nearest_on_vertical_edge() {
+    mm::Document document;
+    document.addLine({0, 0, 0}, {0, 0, 10});
+    mm::Camera camera;
+    camera.setView(mm::StandardView::Front);
+    camera.fit3D({-1, -1, 0}, {1, 1, 10}, 800, 600, 20);
+    const mm::Vec2 a = camera.project({0, 0, 2.5}, 800, 600);
+    const mm::WorkPlane front{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}};
+    const auto result = mm::SnapEngine::snap3D({a.x + 3.0, a.y}, document, camera, 800, 600, 10.0, 0.0,
+                                               front, true, false);
+    require(result.type == mm::SnapType::Nearest && std::abs(result.point.z - 2.5) < 0.05 &&
+                std::abs(result.point.x) < 1e-9,
+            "3D NEAREST must work on vertical edges (screen-space parameter)");
+}
+
+void test_circle_quadrants_follow_circle_plane() {
+    mm::Document document;
+    const mm::WorkPlane front{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}};
+    document.addModel(mm::WireframeModel::circleOnPlane(front, {0, 0}, 5.0));
+    mm::Camera camera;
+    camera.setView(mm::StandardView::Front);
+    camera.fit3D({-6, -1, -6}, {6, 1, 6}, 800, 600, 20);
+    const mm::Vec2 top = camera.project({0, 0, 5}, 800, 600);
+    const auto result = mm::SnapEngine::snap3D({top.x + 2.0, top.y}, document, camera, 800, 600, 10.0, 0.0,
+                                               front, true, false);
+    require(result.type == mm::SnapType::Quadrant && std::abs(result.point.z - 5.0) < 1e-9,
+            "Quadrant points of a non-XY circle must lie on that circle");
+}
+
+void test_plane_mirror_keeps_circle_in_its_own_plane() {
+    const auto circle = mm::WireframeModel::circle({0, 0, 0}, 2.0);
+    const mm::WorkPlane front{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, -1, 0}};
+    const auto mirrored = mm::mirrorModelOnPlane(circle, {5, 0, 0}, {5, 0, 1}, front);
+    require(mirrored && mirrored->analyticCenter() &&
+                std::abs(mirrored->analyticCenter()->x - 10.0) < 1e-9,
+            "Mirror must move the circle center");
+    for (const auto& vertex : mirrored->vertices())
+        require(std::abs(vertex.z) < 1e-9, "Mirroring on a front plane must not tip an XY circle into XZ");
+}
+
+void test_offset_uses_one_side_for_whole_polyline() {
+    // Zikzak: tiklama ilk segmentin solunda ama ikinci segmentin uzantisinin sagindadir.
+    const auto zigzag = mm::WireframeModel::polyline({{0, 0, 0}, {10, 0, 0}, {10, 10, 0}, {20, 10, 0}});
+    const auto offset = mm::offsetModel2D(zigzag, 1.0, {2, 1, 0});
+    require(offset.has_value(), "Offset must succeed");
+    const auto& v = offset->vertices();
+    require(v.size() == 4 && std::abs(v[0].y - 1.0) < 1e-9 && std::abs(v[1].x - 9.0) < 1e-9 &&
+                std::abs(v[1].y - 1.0) < 1e-9 && std::abs(v[3].y - 11.0) < 1e-9,
+            "Polyline offset must stay on the picked side for every segment");
+}
+
+void test_fillet_rejects_radius_larger_than_lines() {
+    const auto first = mm::WireframeModel::line({0, 0, 0}, {2, 0, 0});
+    const auto second = mm::WireframeModel::line({0, 0, 0}, {0, 2, 0});
+    require(!mm::filletLinesOnPlane(first, {1, 0, 0}, second, {0, 1, 0}, 5.0, mm::WorkPlane{}),
+            "Fillet must refuse a radius that does not fit on the lines");
+    require(mm::filletLinesOnPlane(first, {1, 0, 0}, second, {0, 1, 0}, 1.0, mm::WorkPlane{}).has_value(),
+            "Fillet with a fitting radius must still work");
+}
+
+void test_rotate_around_axis_is_right_handed() {
+    auto model = mm::WireframeModel::point({1, 0, 0});
+    model.rotateAroundAxis({0, 0, 0}, {0, 0, 1}, 3.14159265358979323846 / 2.0);
+    require(std::abs(model.vertices()[0].x) < 1e-9 && std::abs(model.vertices()[0].y - 1.0) < 1e-9,
+            "Positive rotation about +Z must turn +X into +Y (same as rotateAroundZ)");
+}
+
+void test_beam_load_follows_model_after_delete() {
+    mm::Document document;
+    document.addLine({0, 0, 0}, {1, 0, 0});
+    document.addLine({0, 1, 0}, {1, 1, 0});
+    document.setBeamLoad(1, mm::BeamLoad{5.0, 0.0});
+    document.deleteModels({0});
+    require(document.getBeamLoad(0) && document.getBeamLoad(0)->wY == 5.0 && !document.getBeamLoad(1),
+            "Beam load must stay on its beam when indices shift");
+    document.setNodeConstraint({-0.0, 0.1 + 0.2, 0}, mm::NodeConstraint{true});
+    require(document.getNodeConstraint({0.0, 0.3, 0.0}).has_value(),
+            "Node keys must ignore -0 and floating point noise");
+}
+
+void test_unproject_round_trips_in_rolled_side_views() {
+    mm::Camera camera;
+    for (const auto view : {mm::StandardView::Left, mm::StandardView::Right}) {
+        camera.setView(view);
+        const mm::WorkPlane plane{{0, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}};
+        const mm::Vec3 world{0, 2, 3};
+        const mm::Vec2 screen = camera.project(world, 800, 600);
+        const auto back = camera.unprojectToPlane(screen, 800, 600, plane);
+        require(back && std::abs(back->y - 2) < 1e-9 && std::abs(back->z - 3) < 1e-9,
+                "unprojectToPlane must invert project when the view has roll");
+    }
+}
+
+void test_dynamic_input_accepts_decimal_comma_with_semicolons() {
+    const auto point = mm::parseDynamicPoint(L"12,5;3,25", std::nullopt, std::nullopt);
+    require(point && std::abs(point->x - 12.5) < 1e-12 && std::abs(point->y - 3.25) < 1e-12,
+            "Semicolon-separated input must treat comma as decimal separator");
+    const auto classic = mm::parseDynamicPoint(L"12,5", std::nullopt, std::nullopt);
+    require(classic && classic->x == 12.0 && classic->y == 5.0, "Plain comma input keeps AutoCAD meaning");
+}
+
+std::filesystem::path writeDxfFixture(const char* name, const std::string& entities) {
+    const auto path = std::filesystem::temp_directory_path() / name;
+    std::ofstream output(path, std::ios::binary);
+    output << "0\nSECTION\n2\nENTITIES\n" << entities << "0\nENDSEC\n0\nEOF\n";
+    return path;
+}
+
+void test_dxf_import_applies_bulge_and_extrusion() {
+    const auto path = writeDxfFixture("model-maker-bulge.dxf",
+        "0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n10\n0\n20\n0\n42\n1\n10\n2\n20\n0\n"
+        "0\nCIRCLE\n8\n0\n10\n5\n20\n0\n30\n0\n40\n1\n210\n0\n220\n0\n230\n-1\n");
+    const auto document = mm::DxfFile::read(path);
+    std::filesystem::remove(path);
+    require(document.models().size() == 2, "Bulge fixture must import two entities");
+    const auto& arc = document.models()[0].vertices();
+    require(arc.size() > 3, "A bulged LWPOLYLINE segment must become an arc");
+    double minY = 0.0;
+    for (const auto& vertex : arc) minY = std::min(minY, vertex.y);
+    require(std::abs(minY + 1.0) < 0.01, "Bulge 1 from (0,0) to (2,0) is a half circle below the chord");
+    require(document.models()[1].analyticCenter() &&
+                std::abs(document.models()[1].analyticCenter()->x + 5.0) < 1e-9,
+            "Extrusion 0,0,-1 mirrors OCS X: circle center must be at x = -5");
+}
+
+void test_dxf_mtext_rotation_is_radians() {
+    const auto path = writeDxfFixture("model-maker-mtext.dxf",
+        "0\nMTEXT\n8\n0\n10\n0\n20\n0\n40\n1\n71\n7\n50\n1.5707963267948966\n1\n1111111111\n");
+    const auto document = mm::DxfFile::read(path);
+    std::filesystem::remove(path);
+    require(document.models().size() == 1, "MTEXT fixture must import");
+    double maxX = -1e9, maxY = -1e9;
+    for (const auto& vertex : document.models()[0].vertices()) {
+        maxX = std::max(maxX, vertex.x);
+        maxY = std::max(maxY, vertex.y);
+    }
+    require(maxX < 0.5 && maxY > 5.0, "MTEXT code 50 is radians: pi/2 must run the text along +Y");
+}
+
+void test_dxf_export_writes_r2000_structure_and_layer_state() {
+    mm::Document document;
+    document.createLayer("OFF");
+    auto layer = document.layers().at("OFF");
+    layer.visible = false;
+    layer.locked = true;
+    document.setLayerProperties(layer);
+    document.addLine({0, 0, 0}, {1, 1, 0});
+    const auto path = std::filesystem::temp_directory_path() / "model-maker-r2000.dxf";
+    mm::DxfFile::write(document, path);
+    std::ifstream input(path, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    const auto reloaded = mm::DxfFile::read(path);
+    std::filesystem::remove(path);
+    require(text.find("$HANDSEED") != std::string::npos && text.find("AcDbEntity") != std::string::npos &&
+                text.find("*Model_Space") != std::string::npos && text.find("BLOCK_RECORD") != std::string::npos,
+            "R2000 DXF must carry handles, subclass markers and model space records");
+    const auto& off = reloaded.layers().at("OFF");
+    require(!off.visible && off.locked && !off.frozen,
+            "An off+locked layer must come back off and locked, not frozen");
+}
+
 int main() {
     try {
         test_vector_arithmetic();
@@ -1927,6 +2172,22 @@ int main() {
         test_view_cube_rotates_with_camera_and_global_axes();
         test_view_cube_host_stays_anchored_inside_canvas();
         test_ribbon_groups_commands_into_function_tabs();
+        test_mmw_load_resets_history_and_spatial_index();
+        test_mmw_round_trip_preserves_properties_circles_layers_and_loads();
+        test_layer_rename_undo_restores_model_layers();
+        test_new_document_keeps_default_layer();
+        test_3d_snap_finds_nearest_on_vertical_edge();
+        test_circle_quadrants_follow_circle_plane();
+        test_plane_mirror_keeps_circle_in_its_own_plane();
+        test_offset_uses_one_side_for_whole_polyline();
+        test_fillet_rejects_radius_larger_than_lines();
+        test_rotate_around_axis_is_right_handed();
+        test_beam_load_follows_model_after_delete();
+        test_unproject_round_trips_in_rolled_side_views();
+        test_dynamic_input_accepts_decimal_comma_with_semicolons();
+        test_dxf_import_applies_bulge_and_extrusion();
+        test_dxf_mtext_rotation_is_radians();
+        test_dxf_export_writes_r2000_structure_and_layer_state();
         test_modifier_point_cursor_policy_matches_interaction_phase();
         test_trim_and_extend_remain_active_for_multiple_targets();
         test_modify_commands_consume_idle_preselection();

@@ -70,12 +70,13 @@ ViewCubeLayout ViewCube::layout(int viewportWidth, const Camera& camera) noexcep
         Vec3 normal;
     };
     constexpr std::array<FaceDefinition, 6> definitions{{
-        {StandardView::Left,   {0, 3, 7, 4}, {-1.0, 0.0, 0.0}},  // YZ plane, looking from +X
-        {StandardView::Right,  {1, 5, 6, 2}, { 1.0, 0.0, 0.0}},  // YZ plane, looking from -X
-        {StandardView::Bottom, {0, 4, 5, 1}, {0.0, 0.0, -1.0}},  // XY plane, looking from -Z
-        {StandardView::Top,    {3, 2, 6, 7}, {0.0, 0.0,  1.0}},  // XY plane, looking from +Z
-        {StandardView::Back,   {0, 1, 2, 3}, {0.0, -1.0, 0.0}},  // XZ plane, looking from -Y
-        {StandardView::Front,  {4, 7, 6, 5}, {0.0,  1.0, 0.0}}   // XZ plane, looking from +Y
+        // Kose indeksleri yuz normalleriyle ayni duzlemde olmali (Z yukari).
+        {StandardView::Left,   {0, 4, 7, 3}, {-1.0, 0.0, 0.0}},  // x = -1
+        {StandardView::Right,  {1, 2, 6, 5}, { 1.0, 0.0, 0.0}},  // x = +1
+        {StandardView::Bottom, {0, 3, 2, 1}, {0.0, 0.0, -1.0}},  // z = -1
+        {StandardView::Top,    {4, 5, 6, 7}, {0.0, 0.0,  1.0}},  // z = +1
+        {StandardView::Back,   {2, 3, 7, 6}, {0.0,  1.0, 0.0}},  // y = +1
+        {StandardView::Front,  {0, 1, 5, 4}, {0.0, -1.0, 0.0}}   // y = -1
     }};
     for (std::size_t faceIndex = 0; faceIndex < definitions.size(); ++faceIndex) {
         const auto& definition = definitions[faceIndex];
