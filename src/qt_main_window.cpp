@@ -299,6 +299,150 @@ namespace mm {
 
 namespace {
 
+// ---- GORUNUM AYARLARI (bos alana cift tik) ----
+// Tekla "Display" penceresi benzeri: hangi nesne turleri ekranda gorunur.
+// Ayar QSettings'te saklanir (program yeniden acilinca korunur).
+constexpr auto kDisplaySettingsGroup = "display/visible";
+
+DisplayFilter loadDisplayFilterSettings() {
+    QSettings settings;
+    DisplayFilter filter;
+    settings.beginGroup(QLatin1String(kDisplaySettingsGroup));
+    for (std::size_t i = 0; i < kDisplayCategoryCount; ++i)
+        filter.visible[i] =
+            settings.value(QLatin1String(kDisplayCategoryKeys[i]), true).toBool();
+    settings.endGroup();
+    return filter;
+}
+
+void saveDisplayFilterSettings(const DisplayFilter& filter) {
+    QSettings settings;
+    settings.beginGroup(QLatin1String(kDisplaySettingsGroup));
+    for (std::size_t i = 0; i < kDisplayCategoryCount; ++i)
+        settings.setValue(QLatin1String(kDisplayCategoryKeys[i]), filter.visible[i]);
+    settings.endGroup();
+}
+
+void openDisplaySettingsDialog(QWidget* parent, Application& app) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QStringLiteral("Görünüm Ayarları"));
+    dialog.setObjectName(QStringLiteral("displaySettingsDialog"));
+    auto* layout = new QVBoxLayout(&dialog);
+
+    auto* hint = new QLabel(QStringLiteral(
+        "Ekranda görünecek nesne türlerini seçin. İşareti kaldırılan türler "
+        "çizilmez ve seçilemez; model verisi değişmez."));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto* box = new QGroupBox(QStringLiteral("Görünürlük"));
+    auto* grid = new QVBoxLayout(box);
+    grid->setSpacing(4);
+
+    auto* allBox = new QCheckBox(QStringLiteral("Tümü"));
+    allBox->setTristate(true);
+    QFont bold = allBox->font();
+    bold.setBold(true);
+    allBox->setFont(bold);
+    grid->addWidget(allBox);
+
+    const auto addLine = [&]() {
+        auto* line = new QFrame;
+        line->setFrameShape(QFrame::HLine);
+        line->setFrameShadow(QFrame::Sunken);
+        grid->addWidget(line);
+    };
+    addLine();
+
+    // Gruplar (Tekla duzeni): parcalar | baglanti nesneleri | bilesenler |
+    // referans/yardimci nesneler | analiz.
+    const std::vector<std::vector<DisplayCategory>> groups{
+        {DisplayCategory::Parts},
+        {DisplayCategory::Bolts, DisplayCategory::Welds, DisplayCategory::Cuts},
+        {DisplayCategory::ComponentSymbols},
+        {DisplayCategory::Grids, DisplayCategory::ConstructionPlanes,
+         DisplayCategory::ConstructionLines, DisplayCategory::Points, DisplayCategory::Lines},
+        {DisplayCategory::Loads, DisplayCategory::Supports},
+    };
+    std::array<QCheckBox*, kDisplayCategoryCount> boxes{};
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        if (g > 0) addLine();
+        for (const DisplayCategory c : groups[g]) {
+            const auto i = static_cast<std::size_t>(c);
+            auto* cb = new QCheckBox(QString::fromUtf8(kDisplayCategoryLabels[i]));
+            cb->setObjectName(QStringLiteral("display_") +
+                              QLatin1String(kDisplayCategoryKeys[i]));
+            grid->addWidget(cb);
+            boxes[i] = cb;
+        }
+    }
+    layout->addWidget(box);
+
+    bool syncing = false;
+    const auto syncAll = [&]() {
+        std::size_t on = 0;
+        for (auto* cb : boxes) on += cb->isChecked() ? 1 : 0;
+        syncing = true;
+        allBox->setCheckState(on == boxes.size() ? Qt::Checked
+                              : on == 0          ? Qt::Unchecked
+                                                 : Qt::PartiallyChecked);
+        syncing = false;
+    };
+    const auto load = [&](const DisplayFilter& f) {
+        for (std::size_t i = 0; i < kDisplayCategoryCount; ++i)
+            boxes[i]->setChecked(f.visible[i]);
+        syncAll();
+    };
+    const auto current = [&]() {
+        DisplayFilter f;
+        for (std::size_t i = 0; i < kDisplayCategoryCount; ++i)
+            f.visible[i] = boxes[i]->isChecked();
+        return f;
+    };
+    for (auto* cb : boxes)
+        QObject::connect(cb, &QCheckBox::toggled, &dialog, [&]() {
+            if (!syncing) syncAll();
+        });
+    QObject::connect(allBox, &QCheckBox::clicked, &dialog, [&]() {
+        if (syncing) return;
+        // Kismi -> tik: hepsini ac; acik -> tik: hepsini kapat.
+        const bool turnOn = allBox->checkState() != Qt::Unchecked;
+        syncing = true;
+        for (auto* cb : boxes) cb->setChecked(turnOn);
+        syncing = false;
+        syncAll();
+    });
+    load(app.displayFilter());
+
+    auto* buttons = new QDialogButtonBox;
+    auto* okButton = buttons->addButton(QStringLiteral("Tamam"), QDialogButtonBox::AcceptRole);
+    auto* applyButton = buttons->addButton(QStringLiteral("Uygula"), QDialogButtonBox::ApplyRole);
+    auto* getButton = buttons->addButton(QStringLiteral("Getir"), QDialogButtonBox::ResetRole);
+    getButton->setToolTip(QStringLiteral("Ekrandaki geçerli ayarları pencereye geri yükle"));
+    auto* defaultsButton =
+        buttons->addButton(QStringLiteral("Tümünü Göster"), QDialogButtonBox::ResetRole);
+    buttons->addButton(QStringLiteral("İptal"), QDialogButtonBox::RejectRole);
+    okButton->setDefault(true);
+    layout->addWidget(buttons);
+
+    const auto apply = [&]() {
+        const DisplayFilter f = current();
+        app.setDisplayFilter(f);
+        saveDisplayFilterSettings(f);
+    };
+    QObject::connect(applyButton, &QPushButton::clicked, &dialog, apply);
+    QObject::connect(getButton, &QPushButton::clicked, &dialog,
+                     [&]() { load(app.displayFilter()); });
+    QObject::connect(defaultsButton, &QPushButton::clicked, &dialog,
+                     [&]() { load(DisplayFilter{}); });
+    QObject::connect(okButton, &QPushButton::clicked, &dialog, [&]() {
+        apply();
+        dialog.accept();
+    });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    dialog.exec();
+}
+
 // Props panelindeki profil combo'sunun "profilsiz" yer tutucusu.
 // DOGRUSAL KOPYA/TASIMA DELTA PANELI (kullanici talebi): X / Y / Z alanlari +
 // "Iki Nokta Sec" dugmesi. "Iki Nokta Sec" YALNIZ OLCU alir: panel kapanir,
@@ -427,6 +571,12 @@ QtMainWindow::QtMainWindow(QWidget* parent)
     // Bolt tool penceresi (Phase B1): bolt display'ine cift tik -> diyalog.
     app_.setBoltEditRequest([this](const mm::BoltGroup& bolt) {
         QTimer::singleShot(0, this, [this, bolt]() { openBoltPropertiesDialog(bolt); });
+    });
+    // GORUNUM AYARLARI: bos alana cift tik -> hangi nesne turleri gorunur.
+    // Kayitli ayar acilista uygulanir.
+    app_.setDisplayFilter(loadDisplayFilterSettings());
+    app_.setDisplaySettingsRequest([this]() {
+        QTimer::singleShot(0, this, [this]() { openDisplaySettingsDialog(this, app_); });
     });
     // End Plate alt nesnesine (levha/bulon) cift tik -> parametre diyalogu.
     // OK -> setSelectedEndPlateConnection (undo'lu yeniden uretim).
@@ -983,6 +1133,7 @@ void QtMainWindow::buildCommandHandlers() {
     h["view.benchmark"] = [this]() { app_.runRenderBenchmark(); };
     h["view.gpuLines"] = [this]() { app_.toggleGpuLines(); };
     h["view.perfOverlay"] = [this]() { app_.togglePerformanceOverlay(); };
+    h["view.display"] = [this]() { openDisplaySettingsDialog(this, app_); };
     h["view.focus"] = [this]() { app_.focusOnSelection(); };
 
     // ---- Calisma duzlemi ----

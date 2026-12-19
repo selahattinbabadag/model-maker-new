@@ -531,7 +531,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
         // Grid color / Label font size and color). Her stilde cizilir
         // (referans katman) — Wireframe dahil.
         for (const auto& grid : document.grids()) {
-            if (!grid.visible) continue;
+            if (!grid.visible || !draft.displayFilter.isVisible(DisplayCategory::Grids)) continue;
             const auto rgbOf = [](unsigned int c) {
                 return RGB((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu);
             };
@@ -968,6 +968,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     // boyutundan turetilen sonlu dikdortgen + normal yonu oku. BILINEN
     // SINIRLAMA: GL modunda derinlik-dogru degil (referans overlay).
     const auto drawCutPlanes = [&]() {
+        if (!draft.displayFilter.isVisible(DisplayCategory::Cuts)) return;
         const COLORREF kCutRgb = RGB(255, 140, 40);
         for (std::size_t ci = 0; ci < document.cutModifiers().size(); ++ci) {
             const auto& raw = document.cutModifiers()[ci];
@@ -1059,6 +1060,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     // sari, hover edileni beyaz kesikli konturla vurgulanir. Geometri
     // cutModifierPickGeometry'den gelir (drawCutPlanes ile AYNI kaynak).
     const auto drawCutSelectionHints = [&]() {
+        if (!draft.displayFilter.isVisible(DisplayCategory::Cuts)) return;
         const COLORREF kSelRgb = RGB(255, 220, 60);
         const COLORREF kHovRgb = RGB(255, 255, 255);
         for (std::size_t ci = 0; ci < document.cutModifiers().size(); ++ci) {
@@ -1157,7 +1159,7 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     // degistirmez). Fillet = ucgen, Butt = kisa kalin cizgi. Secili = sari.
     const auto drawWeldGlyphs = [&]() {
         const auto& welds = document.welds();
-        if (welds.empty()) return;
+        if (welds.empty() || !draft.displayFilter.isVisible(DisplayCategory::Welds)) return;
         constexpr COLORREF kFilletRgb = RGB(255, 140, 0);   // turuncu (koseli)
         constexpr COLORREF kButtRgb   = RGB(90, 200, 120);  // yesil (alin)
         constexpr COLORREF kSelRgb    = RGB(255, 206, 84);  // sari (secili)
@@ -2626,7 +2628,8 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     }
 
     // Draw node constraints — always visible when they exist
-    if (draft.nodeConstraints && !draft.nodeConstraints->empty()) {
+    if (draft.nodeConstraints && !draft.nodeConstraints->empty() &&
+        draft.displayFilter.isVisible(DisplayCategory::Supports)) {
         for (const auto& [key, constraint] : *draft.nodeConstraints) {
             Vec3 pt{};
             if (std::sscanf(key.c_str(), "%lf,%lf,%lf", &pt.x, &pt.y, &pt.z) != 3) continue;
@@ -2657,7 +2660,8 @@ void Renderer::draw(HDC target, const RECT& client, const Document& document, co
     }
 
     // Draw beam load arrows
-    if (draft.beamLoads && !draft.beamLoads->empty()) {
+    if (draft.beamLoads && !draft.beamLoads->empty() &&
+        draft.displayFilter.isVisible(DisplayCategory::Loads)) {
         for (const auto& [entityId, load] : *draft.beamLoads) {
             if (load.wY == 0.0 && load.wZ == 0.0) continue;
             // Kimlik -> guncel indeks (indeks KALICI degildir).

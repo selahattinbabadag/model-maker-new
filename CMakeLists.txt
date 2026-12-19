@@ -1745,6 +1745,13 @@ if(BUILD_TESTING)
     target_compile_options(model_maker_construction_objects_test PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME model_maker_construction_objects_test COMMAND model_maker_construction_objects_test)
 
+    # GORUNUM AYARLARI (bos alana cift tik): tur bazli gorunurluk filtresi.
+    add_executable(model_maker_display_filter_test tests/display_filter_test.cpp)
+    target_link_libraries(model_maker_display_filter_test PRIVATE model_maker_core)
+    target_link_options(model_maker_display_filter_test PRIVATE -static -static-libgcc -static-libstdc++)
+    target_compile_options(model_maker_display_filter_test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME model_maker_display_filter_test COMMAND model_maker_display_filter_test)
+
     # KONSTRUKSIYON DUZLEM CERCEVESI (P0): constructionPlaneFrame() 4 koseden
     # origin/u/v/normal kurar (duzlem eksenleri + P1 kesme duzlemi kaynagi).
     # OCC'siz, Linux'ta kosar.

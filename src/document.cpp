@@ -1770,6 +1770,10 @@ std::vector<std::string> Document::layerNames(std::string filter) const {
 EntityProperties Document::resolveEffectiveProperties(std::size_t index) const {
     const WireframeModel& model = models_[index];
     EntityProperties result = model.properties();
+    // GORUNUM AYARLARI: gizli turdeki model cizilmez ve secilemez (belge
+    // verisi degismez; yalniz etkin ozellik).
+    if (!displayFilter_.allVisible() && !displayFilter_.isVisible(modelDisplayCategory(index)))
+        result.visible = false;
     const auto found = layers_.find(result.layer);
     if (found == layers_.end()) return result;
     const EntityProperties& layer = found->second;
@@ -1799,7 +1803,55 @@ const EntityProperties& Document::effectiveProperties(std::size_t index) const {
     return effectiveCache_[index];
 }
 
+bool Document::setDisplayFilter(const DisplayFilter& filter) {
+    if (filter == displayFilter_) return false;
+    displayFilter_ = filter;
+    ++revision_; // GL batch / cizim onbellekleri yenilensin
+    displayFilterRevision_ = ~std::uint64_t{0};
+    effectiveCacheDirty_ = true;
+    return true;
+}
+
+void Document::refreshDisplayBoltIds() const {
+    displayBoltIds_.clear();
+    for (const auto& bolt : boltGroups_)
+        if (bolt.displayEntityId != kInvalidEntityId) displayBoltIds_.insert(bolt.displayEntityId);
+    for (const auto& conn : endPlateConnections_)
+        if (conn.bolts.displayEntityId != kInvalidEntityId)
+            displayBoltIds_.insert(conn.bolts.displayEntityId);
+    displayFilterRevision_ = revision_;
+    displayFilterBoltCount_ = boltGroups_.size();
+    displayFilterEndPlateCount_ = endPlateConnections_.size();
+}
+
+DisplayCategory Document::modelDisplayCategory(std::size_t index) const {
+    if (index >= models_.size()) return DisplayCategory::Lines;
+    const WireframeModel& model = models_[index];
+    switch (model.constructionKind()) {
+    case ConstructionKind::Point: return DisplayCategory::Points;
+    case ConstructionKind::Line: return DisplayCategory::ConstructionLines;
+    case ConstructionKind::Plane: return DisplayCategory::ConstructionPlanes;
+    case ConstructionKind::None: break;
+    }
+    if (displayFilterRevision_ != revision_ || displayFilterBoltCount_ != boltGroups_.size() ||
+        displayFilterEndPlateCount_ != endPlateConnections_.size())
+        refreshDisplayBoltIds();
+    if (index < modelIds_.size() && displayBoltIds_.count(modelIds_[index]) != 0)
+        return DisplayCategory::Bolts;
+    if (model.isPointEntity()) return DisplayCategory::Points;
+    if (!model.faces().empty() && !model.isFace3D()) return DisplayCategory::Parts;
+    return DisplayCategory::Lines;
+}
+
 void Document::ensureEffectiveCache() const {
+    // Filtre aktifken belge degisti (yeni bulon, silme, undo...): model turleri
+    // degismis olabilir -> etkin ozellikler bastan cozulur.
+    if (!displayFilter_.allVisible() &&
+        (displayFilterRevision_ != revision_ || displayFilterBoltCount_ != boltGroups_.size() ||
+         displayFilterEndPlateCount_ != endPlateConnections_.size())) {
+        refreshDisplayBoltIds();
+        effectiveCacheDirty_ = true;
+    }
     if (!effectiveCacheDirty_) return;
     effectiveCache_.resize(models_.size());
     for (std::size_t i = 0; i < models_.size(); ++i)

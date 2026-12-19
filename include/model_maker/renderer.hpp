@@ -364,6 +364,10 @@ struct DraftView {
     // IKI NOKTALI GORUNUS penceresi: yalniz bu derinlik dilimindeki modeller
     // cizilir (nullptr = filtre yok — ana gorunus).
     const ViewDefinition* viewSlab{nullptr};
+    // GORUNUM AYARLARI (bos alana cift tik): model disi katmanlarin (aks,
+    // kaynak/kesme/bilesen simgeleri, yuk, mesnet) tur bazli gorunurlugu.
+    // Modeller Document::effectiveProperties uzerinden zaten filtrelenir.
+    DisplayFilter displayFilter{};
     // COMPONENT SIMGELERI: End Plate gibi component'lerin buyuk tiklama
     // isaretleri. Dunya koordinatinda levha merkezleri; renderer ekran-olcekli
     // buyuk simge cizer, hit-test bu simgeyi levha modeline esler.

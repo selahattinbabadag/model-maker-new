@@ -8,6 +8,7 @@
 //
 // Bu native Windows GUI / GDI rasterizasyon testi DEGILDIR.
 #include "model_maker/geometry.hpp"
+#include "model_maker/display_filter.hpp"
 #include "model_maker/grid.hpp"
 #include "model_maker/reference_layer.hpp"
 
@@ -21,6 +22,8 @@
 #include <vector>
 
 using mm::Vec2;
+using mm::DisplayCategory;
+using mm::DisplayFilter;
 using mm::Vec3;
 using mm::GridAxisLine;
 using mm::GridViewPlane;
@@ -176,6 +179,9 @@ std::vector<Call> render(const Camera& camera, const Document& document, int spa
     HDC targetDc = &context;
     RECT canvas{0, 0, span, span};
     (void)canvas;
+    // Uretim blogu GORUNUM AYARLARI filtresini (draft.displayFilter) okur;
+    // burada varsayilan (akslar gorunur).
+    struct { DisplayFilter displayFilter{}; } draft;
 // @GRID_BLOCK@
     require(context.pen == stockPen && context.brush == stockBrush, "GDI selections not restored");
     require(context.font == stockFont, "GDI font selection not restored");

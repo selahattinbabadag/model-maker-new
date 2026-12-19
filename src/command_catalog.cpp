@@ -346,6 +346,9 @@ void addViewCommands(CommandRegistry& r) {
     r.add(Cmd("view.gpuLines", "GPU Çizgiler", "gpu",
               "OpenGL çizgi arka ucunu aç/kapat (F6)")
               .key("F6").toggle("gpuLines").keys("gpu opengl cizgi"));
+    r.add(Cmd("view.display", "Görünüm Ayarları", "eye",
+              "Ekranda hangi nesne türlerinin görüneceğini seç (boş alana çift tık)")
+              .keys("gorunum ayarlari display gorunurluk gizle goster nesne turu"));
     r.add(Cmd("view.perfOverlay", "Performans Katmanı", "gauge",
               "Kare süresi / istatistik katmanı (F11)")
               .key("F11").toggle("perfOverlay").keys("performans overlay istatistik"));
@@ -553,7 +556,8 @@ UiPlan buildRibbonPlan() {
                                  {item("view.style.wireframe"), item("view.style.transparent"),
                                   item("view.style.hidden"), item("view.style.solid")},
                                  "style")}),
-        group("Gezin", {small("view.rotateCenter"), small("view.clearRotateCenter")}),
+        group("Gezin", {small("view.rotateCenter"), small("view.clearRotateCenter"),
+                        small("view.display")}),
         // H-3: YENI GORUNUS ACAN HER KOMUT TEK "Gorunus Olustur" acilirinda.
         group("Görünümler", {menu("views.create", "Görünüş Oluştur",
                                   {item("view.toSurface"),
@@ -683,7 +687,7 @@ UiPlan buildMenuPlan() {
               item("view.styleCycle")},
              "style"),
         separator(),
-        item("view.rotateCenter"), item("view.clearRotateCenter"),
+        item("view.rotateCenter"), item("view.clearRotateCenter"), item("view.display"),
         separator(),
         menu("view.aids", "Yardımcılar",
              {item("assist.snap"), item("assist.gridSnap"), item("assist.ortho"),

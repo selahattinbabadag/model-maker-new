@@ -5,6 +5,7 @@
 #include "model_maker/grid.hpp"
 #include "model_maker/mmw8_codec.hpp"
 #include "model_maker/cut_modifier.hpp"
+#include "model_maker/display_filter.hpp"
 #include "model_maker/bolt.hpp"
 #include "model_maker/end_plate.hpp"
 #include "model_maker/component_engine.hpp"
@@ -18,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mm {
@@ -155,6 +157,15 @@ public:
     bool isConstruction(std::size_t index) const;
     // Tum konstruksiyon nesnelerinin gorunurlugunu tek bayrakla degistirir.
     bool setConstructionVisible(bool visible);
+    // GORUNUM AYARLARI (bos alana cift tik penceresi): tur bazli gorunurluk
+    // filtresi. Belge verisini DEGISTIRMEZ; yalniz effectiveProperties().visible
+    // sonucuna yansir (cizim + secim ayni kaynaktan). Filtre degisince
+    // revision artar (GL batch / onbellekler yenilenir). clear() filtreyi
+    // KORUR (gorunum ayari oturum boyunca belgeden bagimsizdir).
+    const DisplayFilter& displayFilter() const noexcept { return displayFilter_; }
+    bool setDisplayFilter(const DisplayFilter& filter);
+    // Modelin gorunum ayarlarindaki turu (Parca/Bulon/Nokta/Cizgi/...).
+    DisplayCategory modelDisplayCategory(std::size_t index) const;
     void reserveModels(std::size_t count);
     void moveModels(const std::vector<std::size_t>& indices, const Vec3& displacement);
     void copyModels(const std::vector<std::size_t>& indices, const Vec3& displacement);
@@ -510,6 +521,14 @@ private:
     EntityProperties resolveEffectiveProperties(std::size_t index) const;
     mutable bool spatialIndexDirty_{true};
     mutable bool effectiveCacheDirty_{true};
+    DisplayFilter displayFilter_{};
+    // Filtre aktifken bulon display kimlikleri (Bolts turu icin) ve bunlarin
+    // hesaplandigi belge durumu imzasi.
+    mutable std::unordered_set<EntityId> displayBoltIds_;
+    mutable std::uint64_t displayFilterRevision_{~std::uint64_t{0}};
+    mutable std::size_t displayFilterBoltCount_{~std::size_t{0}};
+    mutable std::size_t displayFilterEndPlateCount_{~std::size_t{0}};
+    void refreshDisplayBoltIds() const;
     mutable std::vector<EntityProperties> effectiveCache_;
     mutable std::vector<Bounds3> modelBounds_;
     std::function<bool(const Bounds3&)> pickFilter_;

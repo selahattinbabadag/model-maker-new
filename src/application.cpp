@@ -2284,6 +2284,20 @@ void Application::onLeftButtonDown(int x, int y) {
                         }
                     }
                 }
+                // GORUNUM AYARLARI (Tekla "Display" gibi): BOS ALANA cift tik ->
+                // hangi nesne turlerinin ekranda gorunecegini belirleyen pencere.
+                // Bos = model / kesme / kaynak / bilesen simgesi isabeti yok.
+                // Ilk tik bos alanda secim penceresi baslatmis olabilir; iptal
+                // edilir (aksi halde ikinci tik pencereyi kapatip secimi bozar).
+                else if (!hitTestCutModifierAt(x, y) && !componentGlyphModelAt(x, y) &&
+                         !weldGlyphHitAt(x, y) && !pendingWeld_ && !componentCommandActive()) {
+                    selectionFirstCorner_.reset();
+                    lastLeftClickTime_ = 0; // ucuncu tik yeni cift tik sayilmasin
+                    updateStatus();
+                    invalidateCanvas();
+                    if (displaySettingsRequest_) displaySettingsRequest_();
+                    return;
+                }
             }
         }
     }
@@ -4300,6 +4314,7 @@ std::optional<std::size_t> Application::componentGlyphModelAt(int x, int y) cons
     // Ekran-olcekli yaricap kullanilir — simge gercek levhadan buyuktur.
     // Cap, cizim standardiyla AYNI kaynaktan turer (renderer.hpp).
     // Birden fazla sembol yaricap icine duserse EN YAKIN olan secilir.
+    if (!document_.displayFilter().isVisible(DisplayCategory::ComponentSymbols)) return std::nullopt;
     const double kGlyphRadiusPx = static_cast<double>(kComponentGlyphHitRadiusPx);
     RECT client{};
     GetClientRect(canvas_, &client);
@@ -10728,12 +10743,14 @@ void Application::clearWeldSelection() {
     selectedWelds_.clear();
 }
 
-bool Application::toggleWeldSelectionAt(int x, int y) {
+std::optional<std::size_t> Application::weldGlyphHitAt(int x, int y) const {
     // Kaynak glifi hit-test: her weld.origin ekrana izdusurulur, 12px yaricap.
     // Origin yazilmamissa (eski dosya / kati uretilemeyen kaynak) renderer ile
     // AYNI kural: parca AABB'lerinden TEMAS noktasi (tek kaynak: weldContactOrigin).
     const auto& welds = document_.welds();
-    if (welds.empty()) return false;
+    if (welds.empty() || !document_.displayFilter().isVisible(DisplayCategory::Welds))
+        return std::nullopt;
+    RECT client{}; GetClientRect(canvas_, &client);
     for (std::size_t wi = 0; wi < welds.size(); ++wi) {
         const auto& w = welds[wi];
         Vec3 weldOrigin = w.origin;
@@ -10746,7 +10763,6 @@ bool Application::toggleWeldSelectionAt(int x, int y) {
             weldOrigin = weldContactOrigin(bounds[*ia].minimum, bounds[*ia].maximum,
                                            bounds[*ib].minimum, bounds[*ib].maximum);
         }
-        RECT client{}; GetClientRect(canvas_, &client);
         const Vec2 px = mode_ == EditMode::Draw2D
             ? camera_.project2D(weldOrigin, std::max(1L, client.right),
                                 std::max(1L, client.bottom))
@@ -10754,16 +10770,51 @@ bool Application::toggleWeldSelectionAt(int x, int y) {
                               std::max(1L, client.bottom));
         const double dx = px.x - static_cast<double>(x);
         const double dy = px.y - static_cast<double>(y);
-        if (dx * dx + dy * dy <= 12.0 * 12.0) {
-            const auto existing = std::find(selectedWelds_.begin(), selectedWelds_.end(), wi);
-            if (existing == selectedWelds_.end()) selectedWelds_.push_back(wi);
-            else selectedWelds_.erase(existing);
-            if (!selectedWelds_.empty()) { selectedModels_.clear(); selectedCutModifiers_.clear(); }
-            invalidateCanvas();
-            return true;
-        }
+        if (dx * dx + dy * dy <= 12.0 * 12.0) return wi;
     }
-    return false;
+    return std::nullopt;
+}
+
+bool Application::toggleWeldSelectionAt(int x, int y) {
+    const auto hit = weldGlyphHitAt(x, y);
+    if (!hit) return false;
+    const std::size_t wi = *hit;
+    const auto existing = std::find(selectedWelds_.begin(), selectedWelds_.end(), wi);
+    if (existing == selectedWelds_.end()) selectedWelds_.push_back(wi);
+    else selectedWelds_.erase(existing);
+    if (!selectedWelds_.empty()) { selectedModels_.clear(); selectedCutModifiers_.clear(); }
+    invalidateCanvas();
+    return true;
+}
+
+void Application::setDisplayFilter(const DisplayFilter& filter) {
+    displayFilter_ = filter;
+    if (!document_.setDisplayFilter(filter)) return;
+    if (!canvas_) return; // acilis: pencere henuz yok, yalniz filtre kaydedilir
+    // Gizlenen nesneler secimde kalmasin (gorunmeyen secim tasinip silinebilirdi).
+    selectedModels_.erase(std::remove_if(selectedModels_.begin(), selectedModels_.end(),
+                                         [this](std::size_t i) {
+                                             return i >= document_.models().size() ||
+                                                    !document_.effectiveProperties(i).visible;
+                                         }),
+                          selectedModels_.end());
+    if (!filter.isVisible(DisplayCategory::Welds)) selectedWelds_.clear();
+    if (!filter.isVisible(DisplayCategory::Cuts)) {
+        selectedCutModifiers_.clear();
+        hoverCutModifier_.reset();
+    }
+    if (hoverModel_ && (*hoverModel_ >= document_.models().size() ||
+                        !document_.effectiveProperties(*hoverModel_).visible))
+        hoverModel_.reset();
+    const std::size_t hidden = filter.hiddenCount();
+    publishStatus(hidden == 0
+                      ? std::wstring(L"Görünüm ayarları: tüm nesne türleri görünür")
+                      : L"Görünüm ayarları: " + std::to_wstring(hidden) +
+                            L" nesne türü gizli");
+    updateGumball();
+    updateControls();
+    updateStatus();
+    invalidateCanvas();
 }
 
 std::string Application::selectedEntityProfile() const {
@@ -13342,6 +13393,8 @@ DraftView Application::draftView() const {
     view.componentGlyphs.clear();
     view.componentGlyphEntities.clear();
     view.componentGlyphTypes.clear();
+    view.displayFilter = document_.displayFilter();
+    if (view.displayFilter.isVisible(DisplayCategory::ComponentSymbols))
     for (const ComponentGlyph& glyph : collectComponentGlyphs(document_)) {
         view.componentGlyphs.push_back(glyph.anchor);
         view.componentGlyphEntities.push_back(glyph.entityId);
@@ -13939,6 +13992,7 @@ void Application::finishDxfImport() {
         cancelDrawing();
         hover_.reset();
         document_ = std::move(*loaded);
+        document_.setDisplayFilter(displayFilter_); // gorunum ayarlari oturum boyunca korunur
         applyPickFilter(); // yeni belge: aktif gorunusun dilim filtresi
         refreshLayerCombo();
         const auto bounds = document_.bounds();

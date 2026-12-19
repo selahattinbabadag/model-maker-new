@@ -1508,6 +1508,8 @@ CutPickGeometry cutModifierPickGeometry(const CutModifier& mod,
 std::optional<std::size_t> hitTestCutModifier2D(const Vec3& cursor, const Document& document,
                                                 double tolerance, bool includeSourceBound) {
     const auto& mods = document.cutModifiers();
+    // GORUNUM AYARLARI: kesme nesneleri gizliyse secilemez/hover edilmez.
+    if (!document.displayFilter().isVisible(DisplayCategory::Cuts)) return std::nullopt;
     std::optional<std::size_t> best;
     double bestDistance = tolerance;
     const Vec2 c{cursor.x, cursor.y};
@@ -1554,6 +1556,8 @@ std::optional<std::size_t> hitTestCutModifier3D(const Vec2& cursor, const Docume
                                                 int viewportHeight, double tolerancePixels,
                                                 bool includeSourceBound) {
     const auto& mods = document.cutModifiers();
+    // GORUNUM AYARLARI: kesme nesneleri gizliyse secilemez/hover edilmez.
+    if (!document.displayFilter().isVisible(DisplayCategory::Cuts)) return std::nullopt;
     std::optional<std::size_t> best;
     double bestDistance = tolerancePixels;
     for (std::size_t i = 0; i < mods.size(); ++i) {

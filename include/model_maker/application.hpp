@@ -845,6 +845,7 @@ public:
     std::optional<std::size_t> selectedWeldIndex() const;
     void selectWeld(std::size_t index);       // tekil (agactan)
     bool toggleWeldSelectionAt(int x, int y); // viewport glif hit-test
+    std::optional<std::size_t> weldGlyphHitAt(int x, int y) const; // secimsiz hit-test
     void clearWeldSelection();
     const std::vector<std::size_t>& selectedWeldIndices() const noexcept { return selectedWelds_; }
     VisualStyle visualStyle() const noexcept { return visualStyle_; }
@@ -888,6 +889,14 @@ public:
     void setBoltEditRequest(std::function<void(const BoltGroup&)> callback) {
         boltEditRequest_ = std::move(callback);
     }
+    // GORUNUM AYARLARI: bos alana (model/kesme/kaynak/simge isabeti olmayan
+    // yer) cift tiklaninca cagrilir. Qt tarafi "Görünüm Ayarları" penceresini
+    // acar ve setDisplayFilter ile geri yazar.
+    void setDisplaySettingsRequest(std::function<void()> callback) {
+        displaySettingsRequest_ = std::move(callback);
+    }
+    const DisplayFilter& displayFilter() const noexcept { return displayFilter_; }
+    void setDisplayFilter(const DisplayFilter& filter);
     // END PLATE PARAMETRELERI (faz D1): uygulama-anı parametre diyaloğu +
     // sonradan düzenleme (canlı recompute, undo'lu). UI katmanı (Qt) diyaloğu
     // açar; Application belge mutasyonunu yönetir.
@@ -1581,6 +1590,8 @@ private:
     // BOLT TOOL PENCERESI (Phase B1): bolt display'ine cift tik -> duzenleme
     // istegi callback'i. Cift tik tespiti icin son sol tik zamani + konumu.
     std::function<void(const BoltGroup&)> boltEditRequest_;
+    std::function<void()> displaySettingsRequest_;
+    DisplayFilter displayFilter_{};
     DWORD lastLeftClickTime_{0};
     POINT lastLeftClickPos_{-1, -1};
     // KESME NESNELERI SECIMI (P5): kesme modifier secimi (model seciminden
